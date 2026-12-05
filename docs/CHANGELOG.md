@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.39](https://github.com/Yassinello/doggybrain/compare/v0.1.38...v0.1.39) (2026-12-05)
+
+
+### Features
+
+* **vault:** safe concurrent writes and per-client Git author (lot A) ([#142](https://github.com/Yassinello/doggybrain/issues/142)) ([19fab05](https://github.com/Yassinello/doggybrain/commit/19fab05585c1f6e2491d4517ace509ffc5a1b506))
+
 ## [0.1.38](https://github.com/Yassinello/doggybrain/compare/v0.1.37...v0.1.38) (2026-12-05)
 
 
