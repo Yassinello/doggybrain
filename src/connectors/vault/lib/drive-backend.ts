@@ -150,6 +150,9 @@ async function mapLimit<T, R>(
   return out;
 }
 
+/** Vault spec lot A (review): the second listing of a create-only write waits this long. */
+const CREATE_RELIST_DELAY_MS = 400;
+
 export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend {
   const now = deps.now ?? Date.now;
   const ttl = deps.treeTtlMs ?? 15_000;
@@ -158,6 +161,7 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
     ...(deps.sleep ? { sleep: deps.sleep } : {}),
   });
+  const relistSleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   /** Folder path → id (stable; dropped when a lookup finds a folder gone). */
   const folderIds = new Map<string, string>();
   let tree: CachedTree | null = null;
@@ -353,35 +357,49 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
 
   /**
    * WRT-03 / RUL-03 — create-only on Drive, which has no conditional create:
-   * after creating, list the files of that name in the folder again; when
-   * another client created one too, the oldest stays and this one goes to
-   * the trash, then the write is refused as a conflict. The window is the
-   * time between the two lists (documented: docs/specs/vault-cdc.md §4).
+   * after creating, list the files of that name in the folder; when another
+   * client created one too, the oldest stays and this one goes to the trash,
+   * then the write is refused as a conflict. Drive's listing is eventually
+   * consistent (a file just created may be missing from it for a moment),
+   * so the list is made twice: at once, and again after
+   * `CREATE_RELIST_DELAY_MS`. Two creations further apart than the listing
+   * lag are always caught; closer ones across two instances can still
+   * leave a duplicate (both copies stay, nothing is lost; documented in
+   * content/docs/connectors.md, "Safe writes").
    */
   async function keepOldestCopy(path: string, parent: string, mine: DriveFileMeta): Promise<void> {
     const q =
       `${driveQuoted(parent)} in parents and trashed = false and ` +
       `mimeType != ${driveQuoted(FOLDER_MIME)} and name = ${driveQuoted(baseName(path))}`;
-    const found = await client.json<{ files?: Array<DriveFileMeta & { createdTime?: string }> }>(
-      `${DRIVE_API}/files?q=${encodeURIComponent(q)}&orderBy=createdTime&pageSize=10` +
-        `&fields=${encodeURIComponent(`files(${FILE_FIELDS},createdTime)`)}` +
-        `&supportsAllDrives=true&includeItemsFromAllDrives=true`
-    );
-    const copies = found.files ?? [];
-    if (copies.length <= 1) return;
-    const oldest = [...copies].sort((a, b) =>
-      (a.createdTime ?? "") < (b.createdTime ?? "")
-        ? -1
-        : (a.createdTime ?? "") > (b.createdTime ?? "")
-          ? 1
-          : a.id < b.id
-            ? -1
-            : 1
-    )[0]!;
-    if (oldest.id === mine.id) return;
-    await trash(mine);
-    remember(path, oldest);
-    throw new VaultConflictError(path);
+    const check = async (): Promise<void> => {
+      const found = await client.json<{
+        files?: Array<DriveFileMeta & { createdTime?: string }>;
+      }>(
+        `${DRIVE_API}/files?q=${encodeURIComponent(q)}&orderBy=createdTime&pageSize=10` +
+          `&fields=${encodeURIComponent(`files(${FILE_FIELDS},createdTime)`)}` +
+          `&supportsAllDrives=true&includeItemsFromAllDrives=true`
+      );
+      const copies = found.files ?? [];
+      // The listing may not show this copy yet: it is the newest one.
+      if (!copies.some((c) => c.id === mine.id)) copies.push({ ...mine, createdTime: "\uffff" });
+      if (copies.length <= 1) return;
+      const oldest = [...copies].sort((a, b) =>
+        (a.createdTime ?? "") < (b.createdTime ?? "")
+          ? -1
+          : (a.createdTime ?? "") > (b.createdTime ?? "")
+            ? 1
+            : a.id < b.id
+              ? -1
+              : 1
+      )[0]!;
+      if (oldest.id === mine.id) return;
+      await trash(mine);
+      remember(path, oldest);
+      throw new VaultConflictError(path);
+    };
+    await check();
+    await relistSleep(CREATE_RELIST_DELAY_MS);
+    await check();
   }
 
   async function trash(meta: DriveFileMeta): Promise<void> {
@@ -486,6 +504,13 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
         if (!source) throw new VaultNotFoundError(from);
         const dest = await findFile(to, true);
         if (dest && !opts?.overwrite) throw destinationExistsError(to);
+        // Lot A (review): the destination replaced is the version the caller checked.
+        if (
+          opts?.expectedDestVersion !== undefined &&
+          dest?.md5Checksum !== opts.expectedDestVersion
+        ) {
+          throw new VaultConflictError(to);
+        }
         if (dest) {
           await trash(dest);
           remember(to, null);

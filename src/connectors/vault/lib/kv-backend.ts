@@ -74,8 +74,11 @@ import {
   type VaultListEntry,
   type WriteOptions,
 } from "./backend";
+import { previousKey } from "./write-memory-keys";
 
 export const NOTE_PREFIX = "vault:note:";
+/** Lot A (review): what a compare-and-set delete leaves for an instant (read as no note). */
+const TOMBSTONE = '{"deleted":true}';
 export const INDEX_KEY = "vault:index";
 /** Index revision claims (SET NX, short TTL). Under `vault:index` → never exported. */
 export const INDEX_CLAIM_PREFIX = "vault:index:rev:";
@@ -618,7 +621,8 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
       validateKvWritePath(path);
       const kv = getKv();
       return withLock(async () => {
-        const existing = await readStored(kv, path);
+        const existingRaw = await kv.get(noteKey(path));
+        const existing = parseNote(existingRaw);
         if (!existing) {
           // Drop a stale index entry, if any, before reporting.
           const index = await loadIndexLocked(kv);
@@ -634,7 +638,17 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
           throw new VaultNotFoundError(path);
         }
         checkVersion(path, existing, opts?.expectedVersion);
+        if (opts?.expectedVersion && kv.compareAndSet) {
+          // Lot A (review): across instances, delete exactly the version checked —
+          // a tombstone by compare-and-set on the value checked (read back as no
+          // note), then the key.
+          if (!(await kv.compareAndSet(noteKey(path), existingRaw!, TOMBSTONE))) {
+            throw new VaultConflictError(path);
+          }
+        }
         await kv.delete(noteKey(path));
+        // A deleted note keeps no earlier version (lot A, vault:prev).
+        await kv.delete(previousKey(path)).catch(() => undefined);
         const index = await loadIndexLocked(kv);
         if (index.notes[path]) {
           await commitIndex(
@@ -660,7 +674,14 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
         const source = await readStored(kv, from);
         if (!source) throw new VaultNotFoundError(from);
         // B2: never replace an existing note silently.
-        if (!opts?.overwrite && (await readStored(kv, to))) throw destinationExistsError(to);
+        const destRaw = await kv.get(noteKey(to));
+        const dest = parseNote(destRaw);
+        if (!opts?.overwrite && dest) throw destinationExistsError(to);
+        // Lot A (review): the destination replaced is the version the caller checked.
+        const expectedDest = opts?.expectedDestVersion;
+        if (expectedDest !== undefined && (!dest || blobSha(dest.content) !== expectedDest)) {
+          throw new VaultConflictError(to);
+        }
         const moved: StoredNote = {
           content: source.content,
           mtime: nextMtime(),
@@ -669,7 +690,10 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
         };
         // Write the copy first: if the delete fails the note is duplicated,
         // never lost.
-        await kv.set(noteKey(to), JSON.stringify(moved));
+        await storeNote(kv, to, JSON.stringify(moved), {
+          createOnly: false,
+          expected: expectedDest !== undefined ? destRaw : null,
+        });
         let deleteError: string | undefined;
         try {
           await kv.delete(noteKey(from));

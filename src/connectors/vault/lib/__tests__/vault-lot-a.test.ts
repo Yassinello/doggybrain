@@ -548,7 +548,7 @@ describe("WRT-04/05/06 — commit author, message and trailers", () => {
     const body = puts()[0]!.body as Record<string, unknown>;
     expect(body.author).toEqual({
       name: "Claude via Doggybrain",
-      email: "client-devclaud@users.noreply.doggybrain.invalid",
+      email: "client-devclaude01@users.noreply.doggybrain.invalid",
     });
     expect(body.committer).toBeUndefined();
     expect(body.message).toBe(
@@ -598,14 +598,14 @@ describe("WRT-04/05/06 — commit author, message and trailers", () => {
       ...A,
       label: "Bad <name>",
     } as CallerMeta)!;
-    expect(commitAuthorOf(writer).name).toBe("Bad name via Doggybrain");
-    // A key without a name of its own is named after the client the transport identified.
+    expect(commitAuthorOf(writer, "dev_claude01").name).toBe("Bad name via Doggybrain");
+    // A key without a name of its own: the name its app declares, marked as such.
     const main = vaultWriterOf({
       ...A,
       label: null,
       client: { name: "Claude Code", uaHash: null },
     } as unknown as CallerMeta)!;
-    expect(main.label).toBe("Claude Code");
+    expect(main.label).toBe("Claude Code (self-reported)");
   });
 
   it("switch off (the token owner): the commits are exactly as before lot A", async () => {

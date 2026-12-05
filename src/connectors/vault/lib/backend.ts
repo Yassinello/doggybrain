@@ -136,7 +136,8 @@ export interface OverwroteInfo {
   /** Who wrote the replaced version, when Doggybrain recorded it. */
   by: string | null;
   at: string | null;
-  previous_sha: string;
+  /** Null when the caller may not read the note (outside its read folders). */
+  previous_sha: string | null;
   /** How to get the replaced version back. */
   recover: string;
 }
@@ -159,6 +160,12 @@ export interface MoveOptions {
   author?: CommitAuthor | undefined;
   /** WRT-05 (scoped wrapper only): the pre-lot-A message, used when the author setting is the token owner. */
   ownerMessage?: string | undefined;
+  /**
+   * Lot A (review): the version the note at the destination must still have
+   * when `overwrite` replaces it (checked by the caller) — enforced by each
+   * storage; a destination changed or gone meanwhile → `VaultConflictError`.
+   */
+  expectedDestVersion?: string | undefined;
 }
 
 /** B2 (2026-11 audit): vault_move never replaces an existing note silently. */

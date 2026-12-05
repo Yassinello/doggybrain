@@ -460,7 +460,10 @@ export function scopedVaultBackend(
 
   // Lot A (spec §4.1): the concurrency layer and the commit identity, after
   // the zone checks and before the budget is charged (a refusal costs nothing).
-  const guard = s.writer ? createWriteGuard(inner, s.writer, deps.writes) : null;
+  // Security review: a refusal shows nothing of a note outside the read folders.
+  const guard = s.writer
+    ? createWriteGuard(inner, s.writer, { canRead: canReadPathSafe, ...deps.writes })
+    : null;
 
   const wrapped: VaultBackend = {
     kind: inner.kind,
@@ -491,6 +494,8 @@ export function scopedVaultBackend(
     async move(from, to, opts) {
       const f = await writePath(from);
       const t = await writePath(to);
+      // Security review: a move copies its source — the caller must be able to read it.
+      if (zonedReads && !canReadPathSafe(f)) throw outside(`"${f}"`);
       const perform = async (o: typeof opts) => {
         await chargeWrite();
         return inner.move(f, t, o);

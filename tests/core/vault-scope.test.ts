@@ -541,7 +541,13 @@ describe("AGT-08 — other levels and legacy callers", () => {
       deviceId: "dev_abcdef",
       vaultWritesLimit: 7,
       // Lot A: the writer whose reads are remembered and whose name commits carry.
-      writer: { id: "dev_abcdef", key: "dev_abcdef", label: "Unnamed device · abcd" },
+      writer: {
+        id: "dev_abcdef",
+        key: "dev_abcdef",
+        label: "Unnamed device · abcd",
+        deviceId: "dev_abcdef",
+        tokenId: "abcd1234",
+      },
     });
     expect(vaultScopeOf({ ...meta, budgets: null } as CallerMeta)?.vaultWritesLimit).toBe(500);
   });

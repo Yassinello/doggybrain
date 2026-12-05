@@ -23,7 +23,7 @@ import {
   vaultWrite,
 } from "./github";
 import { withGithubTarget, type GithubTarget } from "./github-target";
-import { VaultNotFoundError } from "@/core/connector-errors";
+import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
 import { computeStats, destinationExistsError, type DatedVaultBackend } from "./backend";
 
 export interface GithubVaultBackend extends DatedVaultBackend {
@@ -72,6 +72,11 @@ export function createGithubVaultBackend(target?: () => GithubTarget): GithubVau
           if (!(error instanceof VaultNotFoundError)) throw error;
         }
         if (destSha && !opts?.overwrite) throw destinationExistsError(to);
+        // Lot A (review): the destination replaced is the version the caller
+        // checked; the write below carries it, so GitHub enforces it too.
+        if (opts?.expectedDestVersion !== undefined && destSha !== opts.expectedDestVersion) {
+          throw new VaultConflictError(to);
+        }
         const author = { author: opts?.author };
         const message = opts?.message || opts?.ownerMessage;
         await vaultWrite(to, source.content, message, destSha, author);

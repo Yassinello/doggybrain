@@ -32,30 +32,45 @@
  *   - `vault:seen:<client>:<hash(path)>` → version, 7 days — set by
  *     `vault_read`, `vault_batch_read`, the `vault://` resources, the
  *     refusals of case 2 (content returned whole) and the client's own
- *     writes. `<client>` is the device id, plus the client software when the
- *     transport identified it (two AI clients sharing one key do not share
- *     what they read). Bounded: one short key per note read, expiring.
+ *     writes. `<client>` is the device id, plus the client software (a hash
+ *     of its User-Agent) when the transport identified it: two AI clients
+ *     sharing one key do not share what they read. Bounded by time: every
+ *     key expires 7 days after its last write; one key per note and per
+ *     client app that read it (an app whose User-Agent changes starts new
+ *     keys, and the old ones expire).
  *   - `vault:lastwriter:<hash(path)>` → `{ client, label, version, date }`,
  *     30 days: who wrote a note last through Doggybrain (refusals, and the
  *     `author` of `vault_recent` on KV and Drive, WRT-07).
- *   - `vault:prev:<hash(path)>` → the version replaced or deleted without
- *     having been read (KV storage only, 7 days): `vault_read` with
- *     `previous: true` gives it back. GitHub keeps the history, Drive its
- *     revisions.
+ *   - `vault:prev:<hash(path)>` → the last 3 versions replaced or deleted
+ *     without having been read (KV storage only, each kept 7 days, written
+ *     only once the write succeeded, purged when the note is deleted):
+ *     `vault_read` with `previous: true` gives them back. GitHub keeps the
+ *     history, Drive its revisions.
+ *
+ * Read folders (security review): a refusal shows a note only when the
+ * caller may read it (`canRead`, the scoped wrapper's read rules); outside
+ * its read folders the refusal carries no content, version nor writer. A
+ * returned content that comes from outside the user (`provenance:
+ * external`, an agent's note, an unreadable frontmatter) is framed as
+ * untrusted data, as `vault_read` frames it.
  *
  * WRT-04 / WRT-05 (owner's decision 2) — the commit identity, setting
  * "Commit author" (default: each AI client, existing instances included):
- * author `"<client> via Doggybrain" <client-<short id>@users.noreply.doggybrain.invalid>`,
+ * author `"<client> via Doggybrain" <client-<id>@users.noreply.doggybrain.invalid>`
+ * (`<client>` is the name the owner gave the key, else the name the app
+ * declares marked "(self-reported)"; `<id>` the device id, else a keyed
+ * hash of the token id — never the token id itself),
  * committer left to GitHub (the token owner), message `<client>: <tool>
  * <path>` (≤ 72 characters) or the client's own message, and the trailers
  * `Doggybrain-Client: <id>` / `Doggybrain-Tool: <tool>`. "The token owner":
  * exactly the messages and author of before (no client name anywhere).
  */
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
 import { getContextKVStore } from "@/core/request-context";
 import type { KVStore } from "@/core/kv-store";
-import { normalizeZonePath } from "@/core/vault-zones";
+import { frameText, untrustedFramingEnabled } from "@/core/untrusted-content";
+import { getSigningSecret } from "@/core/signing-secret";
 import { deviceDisplayName, hasDeviceName } from "@/core/device-name";
 import { BRAND } from "@/core/constants/brand";
 import { recordAuditEvent } from "@/core/audit";
@@ -73,10 +88,17 @@ import type {
   WriteOptions,
   WriteResult,
 } from "./backend";
+import { hasUnreadableFrontmatter, noteAgent, noteProvenance } from "./provenance";
+import {
+  LAST_WRITER_KEY_PREFIX,
+  pathHash,
+  previousKey,
+  SEEN_KEY_PREFIX,
+} from "./write-memory-keys";
 
-export const SEEN_KEY_PREFIX = "vault:seen:";
-export const LAST_WRITER_KEY_PREFIX = "vault:lastwriter:";
-export const PREVIOUS_KEY_PREFIX = "vault:prev:";
+export { LAST_WRITER_KEY_PREFIX, PREVIOUS_KEY_PREFIX, SEEN_KEY_PREFIX } from "./write-memory-keys";
+/** At most this many replaced versions are kept per note (KV storage). */
+export const PREVIOUS_MAX = 3;
 export const SEEN_TTL_SECONDS = 7 * 24 * 3600;
 export const LAST_WRITER_TTL_SECONDS = 30 * 24 * 3600;
 export const PREVIOUS_TTL_SECONDS = 7 * 24 * 3600;
@@ -93,8 +115,12 @@ export const NOREPLY_DOMAIN = "users.noreply.doggybrain.invalid";
 // ── Who writes ────────────────────────────────────────────────────────
 
 export interface VaultWriter {
-  /** Stable client id (device id, else token id): the `Doggybrain-Client` trailer. */
+  /** Stable internal id (device id, else token id): server memory and audit, never published. */
   id: string;
+  /** The device id when the key has one (published in commits as is). */
+  deviceId?: string | null;
+  /** The token id (only ever published through a keyed hash). */
+  tokenId?: string;
   /** What reads are remembered under: the id, plus the client software when known. */
   key: string;
   /** Owner-facing name of the client (one line, no `<>`, ≤ 60 characters). */
@@ -114,31 +140,54 @@ export function cleanClientLabel(label: string): string {
   return `${one.slice(0, LABEL_MAX - 1).trimEnd()}…`;
 }
 
-/** The writer behind an MCP caller, or null (no token: server code, the owner on loopback). */
+const SELF_REPORTED = " (self-reported)";
+
+/**
+ * The writer behind an MCP caller, or null (no token: server code, the
+ * owner on loopback). Its label is the name the owner gave the key; else
+ * the name the app declares, marked "(self-reported)" (an app can call
+ * itself anything); else "Unnamed device · <id>".
+ */
 export function vaultWriterOf(meta: CallerMeta | null | undefined): VaultWriter | null {
   if (!meta || !meta.tokenId) return null;
   const id = (meta.deviceId ?? meta.tokenId).replace(ID_RE, "_").slice(0, 64) || "unknown";
   const ua = meta.client?.uaHash ?? null;
   const key = ua && /^[0-9a-f]{6,64}$/.test(ua) ? `${id}.${ua}` : id;
-  const raw = hasDeviceName(meta.label)
-    ? meta.label
-    : meta.client?.name?.trim() || deviceDisplayName({ label: meta.label, tokenId: meta.tokenId });
-  return { id, key, label: cleanClientLabel(raw) };
+  const declared = meta.client?.name?.trim();
+  const label = hasDeviceName(meta.label)
+    ? cleanClientLabel(meta.label)
+    : declared
+      ? `${cleanClientLabel(declared)
+          .slice(0, LABEL_MAX - SELF_REPORTED.length)
+          .trimEnd()}${SELF_REPORTED}`
+      : cleanClientLabel(deviceDisplayName({ label: meta.label, tokenId: meta.tokenId }));
+  const deviceId = meta.deviceId ? meta.deviceId.replace(ID_RE, "_").slice(0, 64) : null;
+  return { id, key, label, deviceId, tokenId: meta.tokenId };
+}
+
+/**
+ * The id published in commits (trailer, noreply email): the device id, else
+ * `key-` + an HMAC of the token id with the instance's signing secret —
+ * never the token id itself.
+ */
+export async function publicClientId(
+  writer: VaultWriter,
+  secret: () => Promise<string> = getSigningSecret
+): Promise<string> {
+  if (writer.deviceId) return writer.deviceId;
+  const tokenId = writer.tokenId ?? writer.id;
+  let key: string;
+  try {
+    key = await secret();
+  } catch {
+    // silent-swallow-ok: without the instance secret, a domain-separated hash.
+    key = "doggybrain-client-id";
+  }
+  const mac = createHmac("sha256", key).update(`vault-client:${tokenId}`).digest("hex");
+  return `key-${mac.slice(0, 16)}`;
 }
 
 // ── Keys ──────────────────────────────────────────────────────────────
-
-/** Stable hash of a vault path (compared after normalisation). */
-export function pathHash(path: string): string {
-  let p: string;
-  try {
-    p = normalizeZonePath(path);
-  } catch {
-    // silent-swallow-ok: hashed as given (the storage refuses a bad path).
-    p = path.replace(/^(\.\/|\/)+/, "");
-  }
-  return createHash("sha256").update(p, "utf8").digest("hex").slice(0, 32);
-}
 
 export function seenKey(writer: Pick<VaultWriter, "key">, path: string): string {
   return `${SEEN_KEY_PREFIX}${writer.key}:${pathHash(path)}`;
@@ -146,10 +195,6 @@ export function seenKey(writer: Pick<VaultWriter, "key">, path: string): string 
 
 function lastWriterKey(path: string): string {
   return `${LAST_WRITER_KEY_PREFIX}${pathHash(path)}`;
-}
-
-function previousKey(path: string): string {
-  return `${PREVIOUS_KEY_PREFIX}${pathHash(path)}`;
 }
 
 const VERSION_RE = /^[0-9a-f]{16,64}$/i;
@@ -218,7 +263,7 @@ async function recordLastWriter(
   await kv.set(lastWriterKey(path), JSON.stringify(value), LAST_WRITER_TTL_SECONDS);
 }
 
-/** KV storage: the version replaced or deleted without having been read (7 days). */
+/** KV storage: a version replaced or deleted without having been read (7 days). */
 export interface PreviousVersion {
   path: string;
   sha: string;
@@ -227,36 +272,58 @@ export interface PreviousVersion {
   by: string;
 }
 
-export async function readPreviousVersion(
+function parsePrevious(v: unknown, path: string): PreviousVersion | null {
+  if (!v || typeof v !== "object") return null;
+  const p = v as Partial<PreviousVersion>;
+  if (typeof p.content !== "string" || typeof p.sha !== "string") return null;
+  return {
+    path: typeof p.path === "string" ? p.path : path,
+    sha: p.sha,
+    content: p.content,
+    at: typeof p.at === "string" ? p.at : "",
+    by: typeof p.by === "string" ? p.by : "",
+  };
+}
+
+/** The kept versions of `path`, newest first, each at most 7 days old. */
+export async function readPreviousVersions(
   path: string,
   kv: KVStore = getContextKVStore()
-): Promise<PreviousVersion | null> {
+): Promise<PreviousVersion[]> {
   const raw = await kv.get(previousKey(path));
-  if (!raw) return null;
+  if (!raw) return [];
+  let list: unknown;
   try {
-    const v = JSON.parse(raw) as Partial<PreviousVersion>;
-    if (typeof v.content !== "string" || typeof v.sha !== "string") return null;
-    return {
-      path: typeof v.path === "string" ? v.path : path,
-      sha: v.sha,
-      content: v.content,
-      at: typeof v.at === "string" ? v.at : "",
-      by: typeof v.by === "string" ? v.by : "",
-    };
+    list = JSON.parse(raw);
   } catch {
     // silent-swallow-ok: an unreadable record is no record.
-    return null;
+    return [];
   }
+  // A record of the first lot A build held one version, not a list.
+  const items: unknown[] = Array.isArray(list) ? list : [list];
+  const oldest = Date.now() - PREVIOUS_TTL_SECONDS * 1000;
+  return items
+    .map((v) => parsePrevious(v, path))
+    .filter((v): v is PreviousVersion => v !== null && (Date.parse(v.at) || 0) >= oldest)
+    .slice(0, PREVIOUS_MAX);
+}
+
+/** Keep `version` in front of the kept ones (never replacing them: the last 3 stay). */
+async function keepPreviousVersion(kv: KVStore, version: PreviousVersion): Promise<void> {
+  const kept = await readPreviousVersions(version.path, kv);
+  const next = [version, ...kept].slice(0, PREVIOUS_MAX);
+  await kv.set(previousKey(version.path), JSON.stringify(next), PREVIOUS_TTL_SECONDS);
 }
 
 // ── Commit identity (WRT-04, WRT-05) ──────────────────────────────────
 
-export function commitAuthorOf(writer: VaultWriter): CommitAuthor {
+/** WRT-04: the author; `publicId` from `publicClientId` (enough of it to stay unique). */
+export function commitAuthorOf(writer: VaultWriter, publicId: string): CommitAuthor {
   const short =
-    writer.id
+    publicId
       .replace(/[^A-Za-z0-9]/g, "")
       .toLowerCase()
-      .slice(0, 8) || "unknown";
+      .slice(0, 24) || "unknown";
   return {
     name: `${writer.label} via ${BRAND.displayName}`,
     email: `client-${short}@${NOREPLY_DOMAIN}`,
@@ -283,13 +350,9 @@ export function defaultCommitSubject(label: string, tool: string, target: string
 }
 
 /** The commit message: the subject, a blank line, the trailers. */
-export function commitMessageWithTrailers(
-  subject: string,
-  writer: VaultWriter,
-  tool: string
-): string {
+export function commitMessageWithTrailers(subject: string, publicId: string, tool: string): string {
   const s = subject.trim() || "Update";
-  return `${s}\n\nDoggybrain-Client: ${writer.id}\nDoggybrain-Tool: ${tool}`;
+  return `${s}\n\nDoggybrain-Client: ${publicId}\nDoggybrain-Tool: ${tool}`;
 }
 
 interface Identity {
@@ -300,6 +363,7 @@ interface Identity {
 function identityFor(
   settings: VaultWriteSettings,
   writer: VaultWriter,
+  publicId: string,
   tool: string,
   target: string,
   message: string | undefined,
@@ -311,8 +375,8 @@ function identityFor(
   }
   const subject = message?.trim() ? message : defaultCommitSubject(writer.label, tool, target);
   return {
-    message: commitMessageWithTrailers(subject, writer, tool),
-    author: commitAuthorOf(writer),
+    message: commitMessageWithTrailers(subject, publicId, tool),
+    author: commitAuthorOf(writer, publicId),
   };
 }
 
@@ -392,6 +456,19 @@ export function writeConflictResult(
   };
 }
 
+/** A note's text from outside the user: framed as `vault_read` would frame it. */
+export function frameNoteIfUntrusted(path: string, content: string, full = content): string {
+  if (!untrustedFramingEnabled()) return content;
+  const untrusted =
+    noteProvenance(full) === "external" ||
+    noteAgent(full) !== null ||
+    hasUnreadableFrontmatter(full);
+  return untrusted ? frameText(content, `vault note ${path}`) : content;
+}
+
+const UNREADABLE_CONDUCT =
+  "This note is outside this client's read folders: Doggybrain does not show it. It can only be replaced or deleted with overwrite: true; the owner sets the folders in Doggybrain → Profiles (Accounts & data).";
+
 function conductFor(
   op: "write" | "delete" | "move",
   reason: ConflictReason,
@@ -419,6 +496,13 @@ export interface WriteGuardDeps {
   kv?: () => KVStore;
   /** Default: the tenant's `settings:vaultWrites`. */
   settings?: () => Promise<VaultWriteSettings>;
+  /**
+   * Whether the caller may read `path` (its read folders). A refusal shows
+   * nothing of a note it may not read. Default: everything.
+   */
+  canRead?: (path: string) => boolean;
+  /** The secret of the published client id. Default: the instance's signing secret. */
+  secret?: () => Promise<string>;
 }
 
 export interface WriteGuard {
@@ -440,6 +524,8 @@ export interface WriteGuard {
   ): Promise<MoveResult>;
   /** WRT-07: the client as the author of notes listed by `vault_recent` (KV, Drive). */
   recent(notes: RecentNote[]): Promise<RecentNote[]>;
+  /** The id published in this client's commits. */
+  publicId(): Promise<string>;
 }
 
 /** Best effort: bookkeeping never fails a write that happened. */
@@ -474,6 +560,26 @@ export function createWriteGuard(
   let settingsP: Promise<VaultWriteSettings> | null = null;
   const settings = (): Promise<VaultWriteSettings> =>
     (settingsP ??= (deps.settings ?? (() => readVaultWriteSettings(kvOf())))());
+  const canRead = deps.canRead ?? (() => true);
+  let publicIdP: Promise<string> | null = null;
+  const publicId = (): Promise<string> =>
+    (publicIdP ??= publicClientId(writer, deps.secret ?? getSigningSecret));
+  const identity = async (
+    s: VaultWriteSettings,
+    tool: string,
+    target: string,
+    message: string | undefined,
+    ownerMessage: string | undefined
+  ): Promise<Identity> =>
+    identityFor(
+      s,
+      writer,
+      s.commitAuthor === "owner" ? "" : await publicId(),
+      tool,
+      target,
+      message,
+      ownerMessage
+    );
 
   async function readCurrent(path: string): Promise<VaultFile | null> {
     try {
@@ -490,6 +596,19 @@ export function createWriteGuard(
     reason: ConflictReason,
     known?: VaultFile | null
   ): Promise<VaultWriteConflictError> {
+    // Security review: nothing of a note outside the caller's read folders.
+    if (!canRead(path)) {
+      return new VaultWriteConflictError({
+        path,
+        reason,
+        current_sha: null,
+        last_change: null,
+        content: null,
+        content_truncated: false,
+        counted_as_read: false,
+        conduct: UNREADABLE_CONDUCT,
+      });
+    }
     const kv = kvOf();
     const current = known !== undefined ? known : await readCurrent(path).catch(() => null);
     let lastChange: WriteConflictDetails["last_change"] = null;
@@ -501,12 +620,19 @@ export function createWriteGuard(
       ? Buffer.byteLength(current.content, "utf8") <= CONFLICT_CONTENT_MAX_BYTES
       : true;
     if (current && whole) await quietly(() => rememberRead(kv, writer, path, current.sha));
+    const shown = current
+      ? frameNoteIfUntrusted(
+          path,
+          whole ? current.content : current.content.slice(0, EXCERPT_CHARS),
+          current.content
+        )
+      : null;
     return new VaultWriteConflictError({
       path,
       reason,
       current_sha: current?.sha ?? null,
       last_change: lastChange,
-      content: current ? (whole ? current.content : current.content.slice(0, EXCERPT_CHARS)) : null,
+      content: shown,
       content_truncated: Boolean(current) && !whole,
       counted_as_read: Boolean(current) && whole,
       conduct: current
@@ -515,42 +641,53 @@ export function createWriteGuard(
     });
   }
 
-  /** Case 2 let through (overwrite: true, or protection off): trace it, keep what is replaced. */
+  /**
+   * Case 2 let through (overwrite: true, or protection off): what the answer
+   * says was replaced, and — once the write succeeded (`commit`) — the
+   * audit event and, on KV, the version kept.
+   */
   async function overwriting(
     op: "write" | "delete" | "move",
     path: string,
     current: VaultFile,
     tool: string,
     forced: boolean
-  ): Promise<OverwroteInfo> {
+  ): Promise<{ info: OverwroteInfo; commit: () => Promise<void> }> {
     const kv = kvOf();
-    const lw = await lastWriterOf(kv, path).catch(() => null);
+    const readable = canRead(path);
+    const lw = readable ? await lastWriterOf(kv, path).catch(() => null) : null;
     const known = lw && lw.version === current.sha ? lw : null;
-    if (inner.kind === "kv") {
-      const prev: PreviousVersion = {
-        path,
-        sha: current.sha,
-        content: current.content,
-        at: new Date().toISOString(),
-        by: writer.label,
-      };
-      await quietly(() => kv.set(previousKey(path), JSON.stringify(prev), PREVIOUS_TTL_SECONDS));
-    }
-    recordAuditEvent({
-      deviceId: writer.id,
-      kind: "tool_call",
-      tool,
-      effect: "memory",
-      outcome: op === "delete" ? "deleted_unread" : "overwrote_unread",
-      target: path,
-      reason: forced ? "overwrite" : "protection_off",
-    });
-    return {
+    const info: OverwroteInfo = {
       by: known?.label ?? null,
       at: known?.date ?? null,
-      previous_sha: current.sha,
-      recover: recoverText(inner.kind, path, current.sha),
+      previous_sha: readable ? current.sha : null,
+      recover: readable
+        ? recoverText(inner.kind, path, current.sha)
+        : "The note is outside this client's read folders: the owner can recover the replaced version.",
     };
+    const commit = async (): Promise<void> => {
+      if (inner.kind === "kv") {
+        await quietly(() =>
+          keepPreviousVersion(kv, {
+            path,
+            sha: current.sha,
+            content: current.content,
+            at: new Date().toISOString(),
+            by: writer.label,
+          })
+        );
+      }
+      recordAuditEvent({
+        deviceId: writer.id,
+        kind: "tool_call",
+        tool,
+        effect: "memory",
+        outcome: op === "delete" ? "deleted_unread" : "overwrote_unread",
+        target: path,
+        reason: forced ? "overwrite" : "protection_off",
+      });
+    };
+    return { info, commit };
   }
 
   async function afterWrite(path: string, version: string, seen: boolean): Promise<void> {
@@ -565,7 +702,7 @@ export function createWriteGuard(
     async write(path, opts = {}, perform) {
       const tool = opts.tool || "vault_write";
       const s = await settings();
-      const id = identityFor(s, writer, tool, path, opts.message, opts.ownerMessage);
+      const id = await identity(s, tool, path, opts.message, opts.ownerMessage);
       const base: WriteOptions = {
         ...(id.message !== undefined ? { message: id.message } : {}),
         ...(id.author ? { author: id.author } : {}),
@@ -610,7 +747,7 @@ export function createWriteGuard(
 
       // Cases 2, 3, 4.
       const seen = await seenVersion(kv, writer, path);
-      let overwrote: OverwroteInfo | undefined;
+      let overwrote: Awaited<ReturnType<typeof overwriting>> | undefined;
       if (seen !== current.sha) {
         if (!opts.overwrite && s.protectUnread)
           throw await refusal("write", path, "unread", current);
@@ -623,21 +760,22 @@ export function createWriteGuard(
         if (err instanceof VaultConflictError) throw await refusal("write", path, "changed");
         throw err;
       }
+      await overwrote?.commit();
       await afterWrite(result.path, result.sha, true);
-      return overwrote ? { ...result, overwrote } : result;
+      return overwrote ? { ...result, overwrote: overwrote.info } : result;
     },
 
     async delete(path, opts = {}, perform) {
       const tool = opts.tool || "vault_delete";
       const s = await settings();
-      const id = identityFor(s, writer, tool, path, opts.message, opts.ownerMessage);
+      const id = await identity(s, tool, path, opts.message, opts.ownerMessage);
       const base: WriteOptions = {
         ...(id.message !== undefined ? { message: id.message } : {}),
         ...(id.author ? { author: id.author } : {}),
       };
       const kv = kvOf();
       let expected = opts.expectedVersion;
-      let overwrote: OverwroteInfo | undefined;
+      let overwrote: Awaited<ReturnType<typeof overwriting>> | undefined;
       if (!expected) {
         const current = await readCurrent(path);
         if (!current) throw new VaultNotFoundError(path);
@@ -661,18 +799,21 @@ export function createWriteGuard(
         await kv.delete(seenKey(writer, path));
         await kv.delete(lastWriterKey(path));
       });
-      return overwrote ? { ...result, overwrote } : result;
+      // After the storage purged the kept versions: the deleted one is kept.
+      await overwrote?.commit();
+      return overwrote ? { ...result, overwrote: overwrote.info } : result;
     },
 
     async move(from, to, opts = {}, perform) {
       const tool = "vault_move";
       const s = await settings();
-      const id = identityFor(s, writer, tool, `${from} → ${to}`, opts.message, opts.ownerMessage);
+      const id = await identity(s, tool, `${from} → ${to}`, opts.message, opts.ownerMessage);
       const kv = kvOf();
       // The moved note keeps its version: what this client knew of it follows it.
       const source = await readCurrent(from);
       if (!source) throw new VaultNotFoundError(from);
-      let overwrote: OverwroteInfo | undefined;
+      let overwrote: Awaited<ReturnType<typeof overwriting>> | undefined;
+      let expectedDest: string | undefined;
       if (opts.overwrite) {
         const dest = await readCurrent(to);
         if (dest) {
@@ -681,13 +822,25 @@ export function createWriteGuard(
             if (s.protectUnread) throw await refusal("move", to, "unread_destination", dest);
             overwrote = await overwriting("move", to, dest, tool, false);
           }
+          // Each storage replaces exactly the version checked here.
+          expectedDest = dest.sha;
         }
       }
-      const result = await perform({
-        ...(opts.overwrite !== undefined ? { overwrite: opts.overwrite } : {}),
-        ...(id.message !== undefined ? { message: id.message } : {}),
-        ...(id.author ? { author: id.author } : {}),
-      });
+      let result: MoveResult;
+      try {
+        result = await perform({
+          ...(opts.overwrite !== undefined ? { overwrite: opts.overwrite } : {}),
+          ...(expectedDest !== undefined ? { expectedDestVersion: expectedDest } : {}),
+          ...(id.message !== undefined ? { message: id.message } : {}),
+          ...(id.author ? { author: id.author } : {}),
+        });
+      } catch (err) {
+        if (err instanceof VaultConflictError && expectedDest !== undefined) {
+          throw await refusal("move", to, "unread_destination");
+        }
+        throw err;
+      }
+      await overwrote?.commit();
       await quietly(async () => {
         const knew = (await seenVersion(kv, writer, from)) === source.sha;
         await recordLastWriter(kv, writer, to, source.sha);
@@ -698,10 +851,11 @@ export function createWriteGuard(
           await kv.delete(lastWriterKey(from));
         }
       });
-      return overwrote ? { ...result, overwrote } : result;
+      return overwrote ? { ...result, overwrote: overwrote.info } : result;
     },
 
     recent: (notes) => attachRecentAuthors(notes, inner.kind, kvOf, settings),
+    publicId,
   };
 }
 

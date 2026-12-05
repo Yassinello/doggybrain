@@ -81,6 +81,13 @@ export class FakeGoogleDrive {
   calls: Array<{ method: string; url: string }> = [];
   scopes = "https://www.googleapis.com/auth/drive";
   pageSize = 1000;
+  /**
+   * Vault spec lot A (review): Drive's listing is eventually consistent — a
+   * file created through the upload endpoint is left out of the next
+   * `listLag` list queries.
+   */
+  listLag = 0;
+  private lagging = new Map<string, number>();
   private seq = 0;
   clock = Date.parse("2026-11-01T00:00:00Z");
   private failures: Array<{ status: number; reason: string; match?: RegExp }> = [];
@@ -182,6 +189,15 @@ export class FakeGoogleDrive {
     };
   }
 
+  /** Whether a lagging file is left out of this listing (counts one listing). */
+  private lagged(id: string): boolean {
+    const left = this.lagging.get(id);
+    if (!left) return false;
+    if (left <= 1) this.lagging.delete(id);
+    else this.lagging.set(id, left - 1);
+    return true;
+  }
+
   private matches(f: FakeDriveFile, q: string): boolean {
     return splitTop(q, " and ").every((clause) => {
       if (clause.startsWith("(") && clause.endsWith(")")) {
@@ -243,7 +259,9 @@ export class FakeGoogleDrive {
 
     if (url.pathname === "/drive/v3/files" && method === "GET") {
       const q = url.searchParams.get("q") ?? "";
-      let list = [...this.files.values()].filter((f) => f.id !== "root" && this.matches(f, q));
+      let list = [...this.files.values()].filter(
+        (f) => f.id !== "root" && this.matches(f, q) && !this.lagged(f.id)
+      );
       if ((url.searchParams.get("orderBy") ?? "").startsWith("modifiedTime desc")) {
         list.sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
       } else if (url.searchParams.get("orderBy") === "createdTime") {
@@ -310,6 +328,7 @@ export class FakeGoogleDrive {
         mimeType: string;
       };
       const id = this.addFile(meta.name, partBody(parts[1]!), meta.parents[0]!, meta.mimeType);
+      if (this.listLag > 0) this.lagging.set(id, this.listLag);
       return json(this.meta(this.files.get(id)!));
     }
     if ((m = url.pathname.match(/^\/upload\/drive\/v3\/files\/([^/]+)$/)) && method === "PATCH") {
