@@ -21,6 +21,8 @@ import { getCurrentSkillScope, isSkillVisible } from "@/core/token-scope";
 import { getSkillFiles, listSkills, listSkillsSync, type Skill } from "../store";
 import { maybeRefreshRemote } from "./remote-fetcher";
 import { renderSkill } from "./render";
+import { renderLayoutVars, type VaultLayout } from "@/core/vault-layout";
+import { currentVaultLayout, getVaultLayout } from "@/core/vault-layout-store";
 import { normalizeTag, serializeSkillMd, toAgentName, toKebabId, type SkillDoc } from "./bundle";
 
 export const MAX_INSTRUCTION_SKILLS = 60;
@@ -58,10 +60,11 @@ function suggestions(all: Skill[], query: string): string[] {
     .map((x) => toAgentName(x.s.id));
 }
 
-function bodyOf(skill: Skill): string {
-  if (skill.content) return skill.content;
-  if (skill.source.type === "remote") return skill.source.cachedContent ?? "";
-  return "";
+/** The skill's instructions as served: LAY-04, with the vault layout's variables rendered. */
+function bodyOf(skill: Skill, layout: VaultLayout): string {
+  const raw =
+    skill.content || (skill.source.type === "remote" ? (skill.source.cachedContent ?? "") : "");
+  return renderLayoutVars(raw, layout);
 }
 
 function kb(bytes: number): string {
@@ -122,7 +125,7 @@ export async function skillLoadText(
     };
   }
   const ready = await maybeRefreshRemote(skill);
-  const body = renderSkill(ready, args.arguments ?? {});
+  const body = renderSkill(ready, args.arguments ?? {}, await getVaultLayout());
   const name = toAgentName(skill.id);
   const parts = [`# Skill: ${name}`, skill.description ? `> ${skill.description}` : "", "", body];
 
@@ -238,19 +241,19 @@ export function buildSkillsInstructions(scope: string[] | null): string {
 // ── skill:// resources ──────────────────────────────────────────────────
 
 /** A skill as the SKILL.md document it is served as. */
-export function skillDocFor(skill: Skill): SkillDoc {
+export function skillDocFor(skill: Skill, layout: VaultLayout = currentVaultLayout()): SkillDoc {
   return {
     name: toAgentName(skill.id),
     description: skill.description || skill.name,
-    body: bodyOf(skill),
+    body: bodyOf(skill, layout),
     tags: skill.tags ?? [],
     arguments: skill.arguments,
     metadata: { source: "kebab-mcp", kebab_id: skill.id, title: skill.name },
   };
 }
 
-export function skillMdFor(skill: Skill): string {
-  return serializeSkillMd(skillDocFor(skill));
+export function skillMdFor(skill: Skill, layout: VaultLayout = currentVaultLayout()): string {
+  return serializeSkillMd(skillDocFor(skill, layout));
 }
 
 export function mimeFor(path: string): string {

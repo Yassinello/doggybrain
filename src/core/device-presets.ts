@@ -21,6 +21,8 @@ import { loadConnectorManifest } from "./registry";
 import { getScopeExemptConnectorIds } from "./token-scope";
 import { assistClassOf, decideToolAccess, hardLimitOf, type AccessGatedTool } from "./tool-access";
 import { normalizeZoneFolder } from "./vault-zones";
+import { agentWorkFolder } from "./vault-layout";
+import { getVaultLayout } from "./vault-layout-store";
 
 export interface DevicePreset {
   id: string;
@@ -73,14 +75,14 @@ export const CHIEF_OF_STAFF_PRESET: DevicePreset = {
     "calendar_rsvp",
     "gmail_draft",
     "notion_create",
-    // AGT-08: writes confined to the agent's own zone (Agents/<name>/)
+    // AGT-08: writes confined to the agent's own zone (<agents>/<name>/)
     "vault_write",
     "vault_append",
     // PRP-03 (lot B): skills only through the proposal queue. The profile
     // is proposed with my_context_update (a core tool, always available),
     // and brain_proposals (a core read) is listed by the read rule.
     "skill_propose",
-    // MEM-02 (lot C): facts only through the proposal queue (Memory/ is
+    // MEM-02 (lot C): facts only through the proposal queue (the memory folder is
     // never in an assist write zone). memory_recall, a core read, is
     // listed by the read rule.
     "memory_remember",
@@ -136,8 +138,8 @@ export function materializePresetTools(
   return [...names].sort();
 }
 
-/** The agent's write zone in the vault: `Agents/<name>/`. */
-export function presetVaultZone(name: string): string {
+/** The agent's write zone in the vault: `<agents folder><name>/` (LAY-04: the layout's `agentsDir`). */
+export function presetVaultZone(name: string, agentsDir: string): string {
   const slug = name
     .toLowerCase()
     .normalize("NFD")
@@ -146,11 +148,11 @@ export function presetVaultZone(name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
   if (!slug) throw new Error("Invalid name: it needs at least one letter or digit");
-  return `Agents/${slug}/`;
+  return agentWorkFolder({ agentsDir }, slug);
 }
 
 /**
- * A work folder the owner chose instead of `Agents/<name>/` (an assistant
+ * A work folder the owner chose instead of `<agents>/<name>/` (an assistant
  * that already keeps its notes elsewhere, e.g. `Captain/`), normalised like
  * every zone folder. The reserved folders (rule 7) are refused where the
  * device is created.
@@ -248,7 +250,11 @@ export async function presetProfileSettings(
 ): Promise<PresetProfileSettings> {
   return {
     rules: presetRulesOverMode(preset, await presetManifests(preset)),
-    vaultWrite: [workFolder === undefined ? presetVaultZone(name) : chosenWorkFolder(workFolder)],
+    vaultWrite: [
+      workFolder === undefined
+        ? presetVaultZone(name, (await getVaultLayout()).agentsDir)
+        : chosenWorkFolder(workFolder),
+    ],
     approvalTtlSeconds: preset.approvalTtlSeconds,
     budgets: { ...preset.budgets },
   };
@@ -267,7 +273,7 @@ export async function modeSeedRules(
  * `createManagedDevice`. The tool list is materialized now, from every
  * connector the preset names — set up or not, so connecting Google after
  * creating the agent does not require editing its list. `workFolder`
- * replaces the write zone `Agents/<name>/` when the owner chose one.
+ * replaces the write zone `<agents>/<name>/` when the owner chose one.
  */
 export async function presetDeviceSettings(
   preset: DevicePreset,
@@ -279,7 +285,11 @@ export async function presetDeviceSettings(
     label: name,
     access: preset.access,
     tools: materializePresetTools(preset, manifests),
-    vaultWrite: [workFolder === undefined ? presetVaultZone(name) : chosenWorkFolder(workFolder)],
+    vaultWrite: [
+      workFolder === undefined
+        ? presetVaultZone(name, (await getVaultLayout()).agentsDir)
+        : chosenWorkFolder(workFolder),
+    ],
     approvalTtlSeconds: preset.approvalTtlSeconds,
     budgets: { ...preset.budgets },
   };

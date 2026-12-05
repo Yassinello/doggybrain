@@ -393,4 +393,9 @@ export interface InstanceConfig {
   locale: string;
   displayName: string;
   contextPath: string;
+  /**
+   * Vault spec lot C: the resolved vault layout (`src/core/vault-layout.ts`).
+   * Set by `getInstanceConfigAsync`; read it through `getVaultLayout()`.
+   */
+  vaultLayout?: import("./vault-layout").VaultLayout;
 }

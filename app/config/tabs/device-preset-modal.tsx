@@ -37,6 +37,7 @@ import { ACCESS_LEVEL_LABELS, ACCESS_LEVEL_SUBTITLES } from "@/core/access-level
 import { BUTTON } from "../../components/buttons";
 import { LINKS } from "./overview/hub-state";
 import { WORK_FOLDER_GLOSSARY } from "../../components/glossary";
+import { useVaultLayout } from "./use-vault-layout";
 import { useProfiles } from "./device-profile";
 import { createBoundKey } from "./device-connect-chooser";
 import { api, modeSummary, profileUrl, type BrainProfile } from "./profile-editor/api";
@@ -88,6 +89,7 @@ export function DevicePresetModal({
   /** A client on the main key that looks like a bot: it should move to this key. */
   replaceClient?: string | null | undefined;
 }) {
+  const layout = useVaultLayout();
   const [step, setStep] = useState<0 | 1 | 2>(0);
   const [name, setName] = useState("Captain");
   const { profiles } = useProfiles();
@@ -374,9 +376,13 @@ export function DevicePresetModal({
                       ? `Found an existing folder ${found} — it will keep writing there.`
                       : WORK_FOLDER_GLOSSARY.description}
                   </p>
-                  {!folderError && workFolder.trim() && !isAgentsPath(workFolder.trim()) && (
-                    <p data-testid="folder-visible-hint">{WORK_FOLDER_GLOSSARY.outsideAgents}</p>
-                  )}
+                  {!folderError &&
+                    workFolder.trim() &&
+                    !isAgentsPath(workFolder.trim(), layout) && (
+                      <p data-testid="folder-visible-hint">
+                        {WORK_FOLDER_GLOSSARY.outsideAgents(layout.agentsDir)}
+                      </p>
+                    )}
                   {folderError && (
                     <p role="alert" className="text-red">
                       {folderError}

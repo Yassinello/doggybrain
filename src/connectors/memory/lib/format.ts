@@ -1,7 +1,8 @@
 /**
  * MEM-01 (personal brain spec §8, lot C) — the memory note format.
  *
- * One note per subject, `Memory/<slug>.md`, readable as is by Obsidian and
+ * One note per subject, `<memory folder>/<slug>.md` (the vault layout's
+ * `memoryDir`), readable as is by Obsidian and
  * by Basic Memory:
  *
  *   ---
@@ -36,8 +37,7 @@
  */
 import { createHash } from "node:crypto";
 import { parseNoteFrontmatter } from "@/connectors/vault/lib/provenance";
-
-export const MEMORY_FOLDER = "Memory/";
+import { memoryNotePath } from "@/core/vault-layout";
 
 /** One observation line: `- [category] text #tag (context)`. */
 export interface MemoryFact {
@@ -447,9 +447,10 @@ export function subjectSlug(subject: string): string {
     .replace(/-+$/, "");
 }
 
-export function subjectPath(subject: string): string | null {
+/** The note of a subject in the layout's memory folder (`<memory>/<slug>.md`). */
+export function subjectPath(subject: string, memoryDir: string): string | null {
   const slug = subjectSlug(subject);
-  return slug ? `${MEMORY_FOLDER}${slug}.md` : null;
+  return slug ? memoryNotePath({ memoryDir }, slug) : null;
 }
 
 /** Same subject, ignoring case, accents and punctuation. */

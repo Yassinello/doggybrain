@@ -99,14 +99,15 @@ export const ASSISTANT_CAPABILITY_GLOSSARY: Record<AssistCapability, GlossaryEnt
 
 /**
  * An Asks first client's work folder (its vault write zone). Security
- * spec §7.5 rule 8 hides only the notes under `Agents/` from the other
- * clients' listings: `outsideAgents` says so where the owner picks a folder.
+ * spec §7.5 rule 8 hides only the notes under the agents folder of the
+ * vault layout from the other clients' listings: `outsideAgents` says so
+ * where the owner picks a folder.
  */
 export const WORK_FOLDER_GLOSSARY = {
   label: "Work folder",
   description: "The only vault folder where it can write its notes.",
-  outsideAgents:
-    "Outside Agents/, its notes stay visible to your other AI clients' searches; they are still marked agent: and framed as untrusted when read.",
+  outsideAgents: (agentsDir: string) =>
+    `Outside ${agentsDir}, its notes stay visible to your other AI clients' searches; they are still marked agent: and framed as untrusted when read.`,
 } as const;
 
 /** U22: why a connector is degraded. */

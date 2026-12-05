@@ -1,4 +1,5 @@
 import { createMcpHandler } from "mcp-handler";
+import { refreshVaultLayout } from "@/core/vault-layout-store";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { getCurrentTenantId, runWithRequestOrigin } from "@/core/request-context";
 import { publicOrigin } from "@/core/oauth";
@@ -195,6 +196,15 @@ async function buildHandler(
   // skip the KV roundtrip on every transport request. Skills/API edits emit
   // env.changed which already invalidates the cache below.
   await primeDynamicCaches(enabledPacks);
+  // Vault spec lot C (LAY-04): the vault layout of this tenant, read by the
+  // server instructions and the skills served below (refreshed when the
+  // config revision moves; never throws).
+  if (await refreshVaultLayout(await getConfigRevision())) {
+    // A storage connected since (a classic repository on a `_brain/`
+    // instance…): the layout follows it, once per storage.
+    const { ensureLayoutMatchesStorage } = await import("@/connectors/vault/lib/layout-admin");
+    if (await ensureLayoutMatchesStorage()) await refreshVaultLayout(null);
+  }
 
   // TRU-05 / audit 2026-11 / AGT-01: what the access gate knows about the
   // caller — level, tool list, approval mode — resolved once per request.

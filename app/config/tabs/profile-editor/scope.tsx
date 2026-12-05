@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState, type ReactNode } from "react";
+import { useVaultLayout } from "../use-vault-layout";
 import { BUDGETS_GLOSSARY, WORK_FOLDER_GLOSSARY } from "../../../components/glossary";
 import {
   APPROVAL_TTLS,
@@ -243,6 +244,7 @@ export function NotesBlock({
 }) {
   const folderId = useId();
   const folderHint = useId();
+  const layout = useVaultLayout();
   return (
     <Block title="Notes" description="Which folders of your notes this profile reads and writes.">
       <p className="text-sm font-medium text-text mb-1.5">Reads</p>
@@ -274,7 +276,7 @@ export function NotesBlock({
             type="text"
             value={vaultWrite?.[0] ?? ""}
             aria-describedby={folderHint}
-            placeholder="Agents/Captain/"
+            placeholder={`${layout.agentsDir}Captain/`}
             onChange={(e) => {
               const v = e.target.value.trim();
               onPatch({ vaultWrite: v ? [v] : [] });

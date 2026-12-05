@@ -161,6 +161,9 @@ export const EPHEMERAL_KEY_PREFIXES: readonly string[] = [
   "vstore:",
   // "Bring your brain": the import of a .dbrain file in progress (job, lock).
   "brainmove:",
+  // Vault spec lot C (LAY-05): the reorganisation of the vault layout (job,
+  // its list of moves, lock, and the last one for "Undo").
+  "vlayout:",
 ];
 
 /**

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { getCallerVaultBackend } from "../lib/scoped";
 
 export const vaultDeleteSchema = {
-  path: z.string().describe("Path of the note to delete, e.g. Veille/old-article.md"),
+  path: z.string().describe("Path of the note to delete, e.g. Projects/old-note.md"),
   message: z
     .string()
     .optional()

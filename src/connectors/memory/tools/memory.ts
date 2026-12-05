@@ -9,8 +9,11 @@
  *
  *   - `memory_remember` at `memory` / `full`: direct write, with the
  *     version of the note just read. At `assist`: a `fact` proposal (lot B
- *     queue) — `Memory/` is never in an assistant's write zone (§7.5 rule 7).
- *   - `memory_recall`: ranked facts of `Memory/` (search-rank.ts).
+ *     queue) — the memory folder (the vault layout's `memoryDir`) is never
+ *     in an assistant's write zone (§7.5 rule 7).
+ *   - `memory_recall`: ranked facts of the memory folder (search-rank.ts).
+ *   - Vault spec lot C (§3.3): while the vault is being reorganised,
+ *     `memory_remember` and `memory_forget` answer "try again in a minute".
  *     Facts of a note an agent wrote (`agent:`) or that came from outside
  *     (`provenance: external`) are framed as untrusted content (§7.5 rule 6).
  *   - `memory_forget`: deletes the line of one fact (`open`: full only);
@@ -37,6 +40,7 @@ import { callerAuthor, sourceField } from "@/connectors/context/tools/proposals"
 import * as format from "../lib/format";
 import { factsOf, nearbyFacts, recallFacts, type RecalledFact } from "../lib/recall";
 import { findFact, findSubjectNote, loadMemoryNotes, today, type LoadedNote } from "../lib/store";
+import { getVaultLayoutState, VaultReorganizingError } from "@/core/vault-layout-store";
 
 const MAX_FACT_CHARS = 500;
 const MAX_SUBJECT_CHARS = 120;
@@ -58,6 +62,7 @@ function json(value: unknown): string {
 /** Vault errors a caller can act on, as tool errors; anything else is rethrown. */
 function vaultError(err: unknown): ToolResult {
   if (err instanceof VaultZoneError) return errorResult("vault_zone", err.message);
+  if (err instanceof VaultReorganizingError) return errorResult("reorganizing", err.message);
   const msg = toMsg(err);
   if (/version|conflict|sha|changed|409/i.test(msg)) {
     return errorResult(
@@ -146,6 +151,14 @@ export async function handleMemoryRemember(args: {
   const line = format.formatObservation({ category, text, tags, source, date });
   const replaces = args.replaces ?? null;
 
+  // LAY-04 / §3.3: the memory folder of the layout; nothing is written while it moves.
+  const { layout, reorganizing } = await getVaultLayoutState();
+  if (reorganizing) {
+    return errorResult(
+      "reorganizing",
+      new VaultReorganizingError("Your memory is being moved").message
+    );
+  }
   const vault = getCallerVaultBackend({ owner: "memory" });
   // PRP-03 / Profiles v3: propose instead of writing (Asks first, or a
   // Needs approval rule for this tool).
@@ -153,12 +166,12 @@ export async function handleMemoryRemember(args: {
 
   let found: { path: string; file: LoadedNote | null };
   try {
-    found = await findSubjectNote(vault, subject);
+    found = await findSubjectNote(vault, subject, layout.memoryDir);
   } catch (err) {
-    // An assistant that cannot read Memory/ still proposes: the owner sees
-    // the note when deciding.
+    // An assistant that cannot read the memory folder still proposes: the
+    // owner sees the note when deciding.
     if (assist && err instanceof VaultZoneError) {
-      const path = format.subjectPath(subject);
+      const path = format.subjectPath(subject, layout.memoryDir);
       if (!path) return errorResult("invalid_subject", "The subject needs a letter or digit.");
       found = { path, file: null };
     } else {
@@ -336,7 +349,12 @@ async function recallFrom(
   vault: VaultBackend,
   args: { query?: string | undefined; subject?: string | undefined; k?: number | undefined }
 ): Promise<{ facts: RecalledFact[]; truncated: boolean }> {
-  const { notes, truncated } = await loadMemoryNotes(vault, args.query ?? args.subject);
+  const { layout } = await getVaultLayoutState();
+  const { notes, truncated } = await loadMemoryNotes(
+    vault,
+    layout.memoryDir,
+    args.query ?? args.subject
+  );
   return {
     facts: recallFacts(notes, { query: args.query, subject: args.subject, k: args.k ?? 10 }),
     truncated,
@@ -358,7 +376,7 @@ export async function handleMemoryRecall(args: {
         content: [
           {
             type: "text",
-            text: "No facts: the Memory/ folder is outside this client's vault folders.",
+            text: `No facts: the ${(await getVaultLayoutState()).layout.memoryDir} folder is outside this client's vault folders.`,
           },
         ],
       };
@@ -421,17 +439,24 @@ export async function handleMemoryForget(args: { id: string }): Promise<ToolResu
   if (!format.isFactId(id)) {
     return errorResult("invalid_id", "A fact id is 8 hexadecimal characters (from memory_recall).");
   }
+  const { layout, reorganizing } = await getVaultLayoutState();
+  if (reorganizing) {
+    return errorResult(
+      "reorganizing",
+      new VaultReorganizingError("Your memory is being moved").message
+    );
+  }
   const vault = getCallerVaultBackend({ owner: "memory" });
   try {
-    const hit = await findFact(vault, id);
+    const hit = await findFact(vault, id, layout.memoryDir);
     if (!hit) {
       return errorResult(
         "unknown_id",
-        `No fact ${id} in Memory/. It may have been edited (an edited line has a new id): look it up again with memory_recall.`
+        `No fact ${id} in ${layout.memoryDir}. It may have been edited (an edited line has a new id): look it up again with memory_recall.`
       );
     }
     const next = format.removeObservation(hit.note.content, id, today());
-    if (next === null) return errorResult("unknown_id", `No fact ${id} in Memory/.`);
+    if (next === null) return errorResult("unknown_id", `No fact ${id} in ${layout.memoryDir}.`);
     await vault.write(hit.note.path, next, {
       message: `Forget a fact on ${format.noteSubject(hit.note.path, format.parseMemoryNote(hit.note.content))}`,
       expectedVersion: hit.note.sha,

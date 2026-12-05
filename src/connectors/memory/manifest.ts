@@ -10,7 +10,7 @@ import {
 
 /**
  * Personal brain lot C (MEM-02..04) — dated, sourced facts, one note per
- * subject under `Memory/` (format: ./lib/format.ts).
+ * subject in the memory folder of the vault layout (format: ./lib/format.ts).
  *
  * Core connector: loaded on every instance and exempt from per-token
  * connector scopes, like `context`. It uses the vault backend (KV or
@@ -29,7 +29,7 @@ export const memoryConnector: ConnectorManifest = {
       title: "Remember a fact",
       description:
         "Remember one lasting fact about a person, a project or the user (a preference, a role, a decision, a date), " +
-        "with where it comes from. One note per subject in Memory/, readable in Obsidian. An exact duplicate is not written. " +
+        "with where it comes from. One note per subject in the vault's memory folder, readable in Obsidian. An exact duplicate is not written. " +
         "Returns the fact id and up to 5 nearby facts on the same subject: if one is now wrong, call again with replaces=<its id>. " +
         "For a client whose profile is Asks first the fact becomes a proposal the user accepts in their dashboard.",
       schema: memoryRememberSchema,
@@ -43,7 +43,7 @@ export const memoryConnector: ConnectorManifest = {
       name: "memory_recall",
       title: "Recall facts",
       description:
-        "Find remembered facts (Memory/): who someone is, what they prefer, what was decided. " +
+        "Find remembered facts (the vault's memory folder): who someone is, what they prefer, what was decided. " +
         "Pass a query in plain words, and/or a subject to list its facts; without either, the most recent facts. " +
         "Each fact comes with its subject, category, source, date and id. Call it before saying you do not know.",
       schema: memoryRecallSchema,

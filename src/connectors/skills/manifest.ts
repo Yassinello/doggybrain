@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ConnectorManifest, ToolDefinition, ToolResult } from "@/core/types";
 import { listSkillsSync, getSkill, primeSkillsCache, type Skill } from "./store";
 import { renderSkill } from "./lib/render";
+import { getVaultLayout } from "@/core/vault-layout-store";
 import { maybeRefreshRemote } from "./lib/remote-fetcher";
 import { toMsg } from "@/core/error-utils";
 import { getCurrentSkillScope, isSkillVisible } from "@/core/token-scope";
@@ -129,7 +130,7 @@ export function buildSkillTool(skill: Skill): ToolDefinition {
       // For remote skills, lazy-refresh if TTL expired (fire-and-forget).
       // Returns the (possibly stale) current state immediately.
       const ready = await maybeRefreshRemote(latest);
-      const rendered = renderSkill(ready, params ?? {});
+      const rendered = renderSkill(ready, params ?? {}, await getVaultLayout());
 
       return {
         content: [{ type: "text", text: rendered }],
@@ -268,7 +269,11 @@ export const skillsConnector: ConnectorManifest = {
               };
             }
             const ready = await maybeRefreshRemote(latest);
-            const text = renderSkill(ready, args as Record<string, unknown>);
+            const text = renderSkill(
+              ready,
+              args as Record<string, unknown>,
+              await getVaultLayout()
+            );
             return {
               messages: [
                 {

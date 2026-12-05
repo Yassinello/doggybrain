@@ -11,7 +11,8 @@
  *   - `write`, `delete`, `move` (both ends) need the path inside a write
  *     folder (`vaultWrite`) whenever the caller has one, and ALWAYS for an
  *     `assist` device (no folder = no write). An `assist` device can never
- *     write `Memory/` or the profile note (rule 7), whatever its folders;
+ *     write the memory folder or the profile note (rule 7), whatever its
+ *     folders;
  *     each of its writes counts against its `vaultWrites` budget and
  *     carries `agent: <device label>` in its frontmatter, with `provenance`
  *     forced to `assistant` — or kept `external` when the note or the new
@@ -19,7 +20,7 @@
  *   - `read`, `list`, `tree`, `search`, `recent`, `stats`, `linkCandidates`,
  *     `dueCandidates` only see the read folders (`vaultRead`, plus the write
  *     folders) when the caller has read folders.
- *   - Rule 8: notes under `Agents/` are left out of `tree` (hence the
+ *   - Rule 8: notes under the agents folder are left out of `tree` (hence the
  *     `vault://` resource listing and the tree scans of `vault_due` and
  *     `vault_backlinks`), `search`, `recent`, `linkCandidates` and
  *     `dueCandidates` for every token whose own folders do not contain them.
@@ -29,12 +30,17 @@
  * Paths are normalised before any comparison (src/core/vault-zones.ts); for
  * a zoned caller the normalised path is the one handed to the storage.
  *
+ * Vault spec lot C (LAY-03): the memory and agents folders and the profile
+ * note come from the vault layout (`getVaultLayoutState()`, read once per
+ * wrapper — one tool call). While the vault is being reorganised, the old
+ * AND the new folders are reserved and hidden, and a client write under a
+ * folder being moved is refused ("reorganization in progress", §3.3).
+ *
  * Unscoped (the backend is returned as is): server code, the dashboard and
  * `my_context` (no MCP caller, or no token — the owner on loopback). A
  * caller without folders that is not `assist` keeps exactly the legacy
  * behaviour, except that other agents' notes leave its listings.
  */
-import { getInstanceConfigAsync } from "@/core/config";
 import { VaultNotFoundError } from "@/core/connector-errors";
 import { getCallerMeta, type CallerMeta } from "@/core/token-scope";
 import type { AccessLevel } from "@/core/access-levels";
@@ -45,18 +51,26 @@ import {
   type BudgetOutcome,
 } from "@/core/budgets";
 import {
-  DEFAULT_CONTEXT_PATH,
   isAgentsPath,
   isFolderAboveZone,
   isFolderInZone,
   isInZone,
   isMemoryPath,
-  isProfileNotePath,
+  isProfileNoteOf,
   isReservedForAssist,
   normalizeZoneFolder,
   normalizeZonePath,
   VaultZonePathError,
+  type ZoneLayout,
 } from "@/core/vault-zones";
+import {
+  currentZoneLayouts,
+  getVaultLayoutState,
+  movingMappingOf,
+  VaultReorganizingError,
+  zoneLayoutsOf,
+  type VaultLayoutState,
+} from "@/core/vault-layout-store";
 import { decideToolAccess, type AccessGatedTool } from "@/core/tool-access";
 import { toolGateContext } from "@/core/tool-gate-context";
 import { shouldPropose } from "@/core/tool-rules";
@@ -88,7 +102,7 @@ export interface VaultCallerScope {
   /**
    * B-01 (2026-11 audit): paths the generic write tools may not touch
    * because the brain tool that owns them is not "Always allow" for this
-   * caller — `memory`: `Memory/` (memory_remember), `profile`: the profile
+   * caller — `memory`: the memory folder (memory_remember), `profile`: the profile
    * note (my_context_update). The value says why ("approval": the owner
    * approves each change, "blocked": the profile refuses it). Absent for
    * `assist`, which never writes either (rule 7).
@@ -129,7 +143,9 @@ function brainPathReason(meta: CallerMeta, owner: "memory" | "profile"): Reserve
 
 /** Hooks, for tests. */
 export interface ScopedVaultDeps {
-  /** The vault path of the profile note. Default: the instance setting. */
+  /** The vault layout and the reorganisation in progress. Default: the tenant's (fresh). */
+  layoutState?: () => Promise<VaultLayoutState>;
+  /** The vault path of the profile note. Default: the layout's. */
   contextPath?: () => Promise<string>;
   /** Count one vault write. Default: `consumeBudget` in the root namespace. */
   consumeVaultWrite?: (deviceId: string, limit: number) => Promise<BudgetOutcome>;
@@ -165,7 +181,7 @@ export function vaultScopeOf(meta: CallerMeta | null | undefined): VaultCallerSc
     vaultWritesLimit:
       meta.access === "assist" ? assistBudgetLimit(meta.budgets, "vaultWrites") : null,
   };
-  // B-01: `assist` never writes Memory/ or the profile note (rule 7); every
+  // B-01: `assist` never writes the memory folder or the profile note (rule 7); every
   // other caller only when the brain tool that owns them is "Always allow".
   if (meta.access !== "assist") {
     const memory = brainPathReason(meta, "memory");
@@ -177,24 +193,21 @@ export function vaultScopeOf(meta: CallerMeta | null | undefined): VaultCallerSc
   return scope;
 }
 
-async function defaultContextPath(): Promise<string> {
-  const cfg = await getInstanceConfigAsync();
-  return cfg.contextPath || DEFAULT_CONTEXT_PATH;
-}
-
 /**
  * MSR-06: what one caller may see of the vault — the read rules of the
  * wrapper below, shared with the search index (`vault_search` applies them
  * to the index before ranking and counting).
  *
  *   - `visible(path)`: listed by tree/search/recent (readable, and not
- *     another agent's note under `Agents/`);
+ *     another agent's note under the agents folder);
  *   - `canRead(path)`: a normalised path inside the read folders (or no
  *     read restriction);
  *   - `folder(f)`: the folder argument to use for a listing, and whether it
  *     is allowed at all (throws `VaultZonePathError` on a malformed folder).
  *
  * `scope === null` (server code, the owner on loopback) sees everything.
+ * `layouts`: whose agents folders rule 8 hides (the current layout; both
+ * during a reorganisation).
  */
 export interface VaultReadFilter {
   visible(path: string): boolean;
@@ -208,7 +221,10 @@ export interface VaultReadFilter {
   readPrefixes: string[] | null;
 }
 
-export function vaultReadFilter(scope: VaultCallerScope | null): VaultReadFilter {
+export function vaultReadFilter(
+  scope: VaultCallerScope | null,
+  layouts: readonly ZoneLayout[] = currentZoneLayouts()
+): VaultReadFilter {
   if (scope === null) {
     return {
       visible: () => true,
@@ -237,7 +253,7 @@ export function vaultReadFilter(scope: VaultCallerScope | null): VaultReadFilter
     visible(path: string): boolean {
       // Legacy caller (no folder, not assist): only other agents' notes leave
       // the listings; stored paths are compared as they are.
-      if (!zoned) return !isAgentsPath(path);
+      if (!zoned) return !isAgentsPath(path, layouts);
       let p: string;
       try {
         p = normalizeZonePath(path);
@@ -247,7 +263,7 @@ export function vaultReadFilter(scope: VaultCallerScope | null): VaultReadFilter
         return false;
       }
       if (!canRead(p)) return false;
-      return !isAgentsPath(p) || own(p);
+      return !isAgentsPath(p, layouts) || own(p);
     },
     folder(folder: string | undefined) {
       if (!zonedReads) return { arg: folder, ok: true };
@@ -271,7 +287,17 @@ export function scopedVaultBackend(
   const zonedWrites = isAssist || s.write !== null;
   const zonedReads = s.read !== null;
   const zoned = zonedWrites || zonedReads;
-  const contextPath = deps.contextPath ?? defaultContextPath;
+  // One fresh read of the layout per wrapper (one tool call).
+  let stateP: Promise<VaultLayoutState> | null = null;
+  const layoutState = (): Promise<VaultLayoutState> =>
+    (stateP ??= (deps.layoutState ?? (() => getVaultLayoutState()))());
+  /** The layouts whose reserved folders apply (both during a reorganisation). */
+  const zoneLayouts = async (): Promise<ZoneLayout[]> => {
+    const layouts = zoneLayoutsOf(await layoutState());
+    if (!deps.contextPath) return layouts;
+    const ctx = await deps.contextPath();
+    return layouts.map((l) => ({ ...l, contextPath: ctx }));
+  };
   const consumeVaultWrite =
     deps.consumeVaultWrite ??
     ((deviceId: string, limit: number) => consumeBudget({ deviceId, kind: "vaultWrites", limit }));
@@ -286,8 +312,12 @@ export function scopedVaultBackend(
     }
   }
 
-  const filter = vaultReadFilter(s);
-  const visible = filter.visible;
+  /** The read rules with this call's layouts (rule 8 hides their agents folders). */
+  let filterP: Promise<VaultReadFilter> | null = null;
+  const readFilter = (): Promise<VaultReadFilter> =>
+    (filterP ??= zoneLayouts().then((l) => vaultReadFilter(s, l)));
+  // Folder arguments and read zones do not depend on the layout.
+  const filter = vaultReadFilter(s, []);
   const canRead = filter.canRead;
 
   /**
@@ -333,27 +363,47 @@ export function scopedVaultBackend(
       reason === "approval"
         ? `"${p}" is ${what}: for this client, ${tool} needs the owner's approval, so this path is written only through ${tool} (the change becomes a proposal or an approval request), never with a generic vault write.`
         : `"${p}" is ${what}, and ${tool} is blocked by this client's profile: it cannot write there. The owner can change it in Doggybrain → Profiles.`;
-    if (r.memory && isMemoryPath(p)) {
-      throw new VaultZoneError(why(r.memory, "memory_remember", "in Memory/ (remembered facts)"));
+    const layouts = await zoneLayouts();
+    if (r.memory && isMemoryPath(p, layouts)) {
+      const memoryDir = (await layoutState()).layout.memoryDir;
+      throw new VaultZoneError(
+        why(r.memory, "memory_remember", `in ${memoryDir} (remembered facts)`)
+      );
     }
-    if (r.profile && isProfileNotePath(p, await contextPath())) {
+    if (r.profile && isProfileNoteOf(p, layouts)) {
       throw new VaultZoneError(why(r.profile, "my_context_update", "the profile note (About you)"));
     }
   }
 
+  /** §3.3: nothing is written under a folder being moved (source or destination). */
+  async function refuseWhileMoving(path: string): Promise<void> {
+    const { reorganizing } = await layoutState();
+    if (!reorganizing) return;
+    let p: string;
+    try {
+      p = normalizeZonePath(path);
+    } catch {
+      // silent-swallow-ok: compared as given (the storage refuses a bad path).
+      p = path.replace(/^(\.\/|\/)+/, "");
+    }
+    if (movingMappingOf(p, reorganizing)) throw new VaultReorganizingError();
+  }
+
   async function writePath(path: string): Promise<string> {
     await refuseReserved(path);
+    await refuseWhileMoving(path);
     if (!zonedWrites) return path;
     const p = norm(path);
     if (!s.write || s.write.length === 0) {
+      const agents = (await layoutState()).layout.agentsDir;
       throw new VaultZoneError(
-        "This client has no vault write folder: it cannot write, move or delete notes. The owner can give it one (for example Agents/<name>/) in Doggybrain → Profiles (Accounts & data)."
+        `This client has no vault write folder: it cannot write, move or delete notes. The owner can give it one (for example ${agents}<name>/) in Doggybrain → Profiles (Accounts & data).`
       );
     }
     if (!isInZone(p, s.write)) throw outside(`"${p}"`);
-    if (isAssist && isReservedForAssist(p, await contextPath())) {
+    if (isAssist && isReservedForAssist(p, await zoneLayouts())) {
       throw new VaultZoneError(
-        `"${p}" is reserved (Memory/ and the profile note): a client whose profile is Asks first can never write it.`
+        `"${p}" is reserved (${(await layoutState()).layout.memoryDir} and the profile note): a client whose profile is Asks first can never write it.`
       );
     }
     return p;
@@ -426,7 +476,7 @@ export function scopedVaultBackend(
       const zone = readable();
       const entries = await inner.list(arg);
       return entries.filter((e) => {
-        // A file listed by its folder stays visible, under Agents/ too
+        // A file listed by its folder stays visible, under the agents folder too
         // (explicit browsing, like a read by path).
         if (e.type === "file") return canReadPathSafe(e.path);
         let d: string;
@@ -444,6 +494,7 @@ export function scopedVaultBackend(
       const { arg, ok } = listedFolder(folder);
       if (!ok) throw outside(`Folder "${folder ?? "/"}"`);
       const files = await inner.tree(zonedReads ? arg : folder);
+      const { visible } = await readFilter();
       return files.filter((f) => visible(f.path));
     },
 
@@ -457,6 +508,7 @@ export function scopedVaultBackend(
         };
       }
       const out = await inner.search(query, zonedReads ? { ...opts, folder: arg } : opts);
+      const { visible } = await readFilter();
       const results = out.results.filter((r) => visible(r.path));
       const removed = out.results.length - results.length;
       return { ...out, results, totalCount: Math.max(results.length, out.totalCount - removed) };
@@ -466,6 +518,7 @@ export function scopedVaultBackend(
       const { arg, ok } = listedFolder(opts?.folder);
       if (!ok) return [];
       const notes = await inner.recent(limit, zonedReads && opts ? { ...opts, folder: arg } : opts);
+      const { visible } = await readFilter();
       return notes.filter((n) => visible(n.path));
     },
 
@@ -483,6 +536,7 @@ export function scopedVaultBackend(
     // when it has one, else as the same tree scan the tools fall back to.
     async linkCandidates(path) {
       if (inner.linkCandidates) {
+        const { visible } = await readFilter();
         return (await inner.linkCandidates(path)).filter((p) => visible(p));
       }
       return (await wrapped.tree()).map((f) => f.path);
@@ -492,6 +546,7 @@ export function scopedVaultBackend(
       if (inner.dueCandidates) {
         const { arg, ok } = listedFolder(folder);
         if (!ok) return [];
+        const { visible } = await readFilter();
         return (await inner.dueCandidates(zonedReads ? arg : folder)).filter((p) => visible(p));
       }
       return (await wrapped.tree(folder)).map((f) => f.path);
@@ -518,7 +573,7 @@ export function scopedVaultBackend(
  */
 export function getCallerVaultBackend(opts: { owner?: "memory" } = {}): VaultBackend {
   const scope = vaultScopeOf(getCallerMeta());
-  // B-01: the memory tools write Memory/ themselves (their own gate and
+  // B-01: the memory tools write the memory folder themselves (their own gate and
   // proposals already applied): the reservation is for the other tools.
   if (opts.owner === "memory" && scope?.reserved?.memory) {
     const { memory: _m, ...rest } = scope.reserved;

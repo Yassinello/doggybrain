@@ -9,6 +9,7 @@
 
 import { getConfig } from "./config-facade";
 import type { ToolResult } from "./types";
+import { currentZoneLayoutsNow } from "./vault-layout";
 
 /**
  * Tools whose output is written by third parties. Kept as an explicit list
@@ -125,7 +126,8 @@ function shouldFrame(toolName: string, result: ToolResult, optIn: boolean): bool
     //
     // AGT-08 (spec §7.5 rule 6): a note written by an Asks first client
     // carries `agent:` in its frontmatter and is framed too; a search is
-    // framed when a result lies under Agents/ (where agents' zones live).
+    // framed when a result lies under the agents folder of the vault layout
+    // (where agents' zones live; both layouts while reorganising).
     return result.content.some(
       (c) =>
         c.type === "text" &&
@@ -133,10 +135,18 @@ function shouldFrame(toolName: string, result: ToolResult, optIn: boolean): bool
           /(^|\n)\s*(agent:\s*\S|"agent":\s*("|true|\d|\[|\{))/.test(c.text) ||
           // B-03: a note whose frontmatter cannot be read proves nothing.
           /(^|\n)\s*"frontmatterUnreadable":\s*true/.test(c.text) ||
-          (toolName === "vault_search" && /(^|\n)\s*"path":\s*"Agents\//.test(c.text)))
+          (toolName === "vault_search" && searchHitsAgentsFolder(c.text)))
     );
   }
   return false;
+}
+
+/** A `vault_search` result (JSON) with a path under an agents folder of the vault layout. */
+function searchHitsAgentsFolder(text: string): boolean {
+  return currentZoneLayoutsNow().some((l) => {
+    const dir = l.agentsDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|\\n)\\s*"path":\\s*"${dir}`).test(text);
+  });
 }
 
 /** Wrap the text items of a successful tool result when its tool returns third-party content. */

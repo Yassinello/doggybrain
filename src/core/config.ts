@@ -4,6 +4,13 @@ import { getTenantKVStore } from "./kv-store";
 import { emit } from "./events";
 import { validateDestructiveVarsAtStartup } from "./env-safety";
 import { getConfig } from "./config-facade";
+import {
+  parseStoredLayout,
+  resolveLayout,
+  VAULT_LAYOUT_KV_KEY,
+  type VaultLayout,
+} from "./vault-layout";
+import { systemDirFromEnv } from "./vault-layout-env";
 
 /**
  * Reads instance configuration.
@@ -47,7 +54,9 @@ function envConfig(): InstanceConfig {
     timezone: getConfig("KEBAB_TIMEZONE") || "UTC",
     locale: getConfig("KEBAB_LOCALE") || "en-US",
     displayName: getConfig("KEBAB_DISPLAY_NAME") || "User",
-    contextPath: getConfig("KEBAB_CONTEXT_PATH") || "System/context.md",
+    contextPath:
+      getConfig("KEBAB_CONTEXT_PATH") ||
+      resolveLayout(null, { systemDir: systemDirFromEnv() }).contextPath,
   };
 }
 
@@ -127,11 +136,12 @@ export async function getInstanceConfigAsync(tenantId?: string | null): Promise<
     return env;
   }
 
-  const [kvDisplay, kvTz, kvLocale, kvCtx] = await Promise.all([
+  const [kvDisplay, kvTz, kvLocale, kvCtx, kvLayout] = await Promise.all([
     kv.get(KV_KEYS.displayName),
     kv.get(KV_KEYS.timezone),
     kv.get(KV_KEYS.locale),
     kv.get(KV_KEYS.contextPath),
+    kv.get(VAULT_LAYOUT_KV_KEY),
   ]);
 
   // One-time env → KV migration per key. Idempotent: if KV already has a
@@ -160,11 +170,18 @@ export async function getInstanceConfigAsync(tenantId?: string | null): Promise<
     });
   }
 
+  // LAY-01: the profile path is the setting when there is one, else the
+  // layout's (`System/context.md` without a system folder).
+  const vaultLayout: VaultLayout = resolveLayout(parseStoredLayout(kvLayout), {
+    systemDir: systemDirFromEnv(),
+    contextPath: kvCtx ?? (envCtx || null),
+  });
   const resolved: InstanceConfig = {
     displayName: kvDisplay ?? env.displayName,
     timezone: kvTz ?? env.timezone,
     locale: kvLocale ?? env.locale,
-    contextPath: kvCtx ?? env.contextPath,
+    contextPath: vaultLayout.contextPath,
+    vaultLayout,
   };
   cached = resolved;
   return resolved;

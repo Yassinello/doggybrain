@@ -151,6 +151,25 @@ Doggybrain only touches the chosen folder: sub-folders become note folders (`Pro
 
 **Use without copying** switches directly; the notes already in the old storage stay there.
 
+### Folders (the vault layout)
+
+**Memory → Storage → Folders** says which folder of your vault holds what: your remembered facts, your agents' work folders, About you (the profile note), today's notes and saved articles. Every AI client, skill and permission follows these folders.
+
+| | Classic (an instance set up before this screen) | `_brain/` (new instances) |
+|---|---|---|
+| Remembered facts | `Memory/` | `_brain/memory/` |
+| Agents' work folders | `Agents/` | `_brain/agents/` |
+| About you | `System/context.md` | `_brain/context.md` |
+| Today's notes | `Inbox/` | `Inbox/` |
+| Saved articles | `Veille/` | `Veille/` |
+
+- **The daily notes and articles folders** change on their own (**Save**): nothing moves, new notes go to the new folder, and the server instructions and the rituals (`remember`, `morning-brief`…) name it at once.
+- **The system folder** (`_brain/` is proposed: visible, sorted first in Obsidian and on GitHub; folders starting with a dot are refused because Obsidian hides them) moves your facts, your agents' folders and About you: **Check the plan** shows every move, the notes already at a destination (resolve them first), the AI clients and profiles whose folders are rewritten, and the skills that still name an old folder. Nothing moves yet.
+- **Reorganize** moves them: on GitHub, one commit per 300 notes (`Doggybrain: reorganize vault layout (1/2)`), never a forced push; on the Doggybrain database and Google Drive, one note at a time. While it runs, your AI clients cannot write in the folders that move (they are asked to try again in a minute). It resumes if you close the page. **Undo** is offered for 30 days.
+- Your host can fix the system folder with `KEBAB_VAULT_SYSTEM_DIR` (`_brain/`, or `/` for the root); the screen then says so.
+
+With Obsidian: commit or push your local changes first (Obsidian Git), then let Obsidian pull the renames. `[[note]]` links keep working; links written with a folder path need updating.
+
 ### With Obsidian
 
 Doggybrain and Obsidian then write the same files. Doggybrain never overwrites a note that changed since it last read it (it checks the version and asks your AI client to read the note again), and it notices notes changed in Obsidian at the next search (at most once an hour) or right away with Memory → Search → **Reindex**. Let the sync finish before editing a note your assistant is working on.

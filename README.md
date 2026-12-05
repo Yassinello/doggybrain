@@ -148,7 +148,7 @@ Long-term memory that every client can read and write: search, read, write, appe
 
 ### 📌 Facts
 
-`memory_remember` keeps one dated, sourced fact at a time (who someone is, what they prefer, what was decided), one Markdown note per subject under `Memory/` that Obsidian and Basic Memory read as is. Every client finds them again with `memory_recall`; an exact duplicate is never written twice, and a fact that changed replaces the old line. A client whose profile is Asks first only proposes facts: you accept them in the **Inbox**, several new ones at once if you like. `memory_forget` deletes one fact (Acts directly only). `npm run eval:recall` measures how well facts are found.
+`memory_remember` keeps one dated, sourced fact at a time (who someone is, what they prefer, what was decided), one Markdown note per subject under `Memory/` (or `_brain/memory/`: the folders are a setting, Memory → Storage → Folders) that Obsidian and Basic Memory read as is. Every client finds them again with `memory_recall`; an exact duplicate is never written twice, and a fact that changed replaces the old line. A client whose profile is Asks first only proposes facts: you accept them in the **Inbox**, several new ones at once if you like. `memory_forget` deletes one fact (Acts directly only). `npm run eval:recall` measures how well facts are found.
 
 ### 🧰 Long-tail tools
 
@@ -342,7 +342,8 @@ Instance settings use the `KEBAB_*` prefix, a [legacy name](docs/LEGACY-NAMES.md
 | `KEBAB_TIMEZONE`          | `UTC`               | Timezone for date formatting      |
 | `KEBAB_LOCALE`            | `en-US`             | Locale for date/number formatting |
 | `KEBAB_DISPLAY_NAME`      | `User`              | Display name in dashboard         |
-| `KEBAB_CONTEXT_PATH`      | `System/context.md` | Path to context file in vault     |
+| `KEBAB_CONTEXT_PATH`      | `System/context.md` | Path to context file in vault (default: the vault layout's) |
+| `KEBAB_VAULT_SYSTEM_DIR`  | —                   | Vault layout's system folder (`_brain/`, or `/` for the root); wins over Memory → Storage → Folders |
 | `KEBAB_VAULT_BACKEND`     | auto                | Vault storage: `kv` or `github`   |
 | `KEBAB_TOOL_TIMEOUT`      | `30000`             | Tool timeout in ms                |
 | `KEBAB_ERROR_WEBHOOK_URL` | —                   | Webhook for error alerts          |

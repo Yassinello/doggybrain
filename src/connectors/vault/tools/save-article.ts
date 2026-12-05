@@ -5,6 +5,7 @@ import { withMarkdownExtension } from "../lib/paths";
 import { getConfig } from "@/core/config-facade";
 import { isInstanceUrl } from "@/core/instance-origins";
 import { noteEgressUrl } from "@/core/egress";
+import { getVaultLayout } from "@/core/vault-layout-store";
 
 const MAX_ARTICLE_SIZE = 5 * 1024 * 1024; // 5MB
 const JINA_TIMEOUT = 15_000; // 15 seconds
@@ -13,7 +14,10 @@ export const saveArticleSchema = {
   url: z.string().url().describe("URL of the article to save"),
   title: z.string().optional().describe("Article title (auto-extracted if omitted)"),
   tags: z.array(z.string()).optional().describe("Tags to add, e.g. ['ai', 'strategy']"),
-  folder: z.string().optional().describe('Target folder in vault (default: "Veille/")'),
+  folder: z
+    .string()
+    .optional()
+    .describe("Target folder in vault (default: the articles folder of the vault layout)"),
 };
 
 const MEDIUM_HOSTS = [
@@ -161,9 +165,11 @@ export async function handleSaveArticle(params: {
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
 
-  const folder = params.folder?.replace(/\/$/, "") || "Veille";
+  // LAY-04: the default folder is the vault layout's `articlesDir`.
+  const folder =
+    params.folder?.replace(/\/$/, "") || (await getVaultLayout()).articlesDir.replace(/\/$/, "");
   // Always a `.md` note (B1), even when the title leaves an empty slug.
-  const path = withMarkdownExtension(`${folder}/${slug || "article"}`).path;
+  const path = withMarkdownExtension(`${folder ? `${folder}/` : ""}${slug || "article"}`).path;
   const date = new Date().toISOString().split("T")[0];
 
   // Build frontmatter with js-yaml

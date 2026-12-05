@@ -7,7 +7,9 @@ import {
   isBootstrapActive,
   markInstanceInitialized,
   clearSetupCode,
+  isInstancePopulated,
 } from "@/core/first-run";
+import { seedNewVaultLayout } from "@/core/vault-layout-store";
 import { SigningSecretUnavailableError } from "@/core/signing-secret";
 import {
   composeRequestPipeline,
@@ -34,6 +36,13 @@ import { toMsg } from "@/core/error-utils";
  * isClaimer) stay in the handler body because they're too bespoke to
  * fold into a generic `authStep` variant.
  */
+/** The host's environment points the vault at an existing storage (GitHub or Drive). */
+function hostChoosesVault(): boolean {
+  const forced = (getConfig("KEBAB_VAULT_BACKEND") ?? "").trim().toLowerCase();
+  if (forced === "github" || forced === "drive") return true;
+  return Boolean(getConfig("GITHUB_PAT") && getConfig("GITHUB_REPO"));
+}
+
 async function welcomeInitHandler(ctx: PipelineContext): Promise<Response> {
   const request = ctx.request;
 
@@ -90,6 +99,13 @@ async function welcomeInitHandler(ctx: PipelineContext): Promise<Response> {
   const decoded = decodeURIComponent(raw);
   const claimId = decoded.split(".")[0] ?? "";
 
+  // Vault spec lot C (decision 1, open question 1): a NEW instance starts
+  // with the `_brain/` layout. Not an instance that held data before (a
+  // recovery reset), nor one whose host points the vault at an existing
+  // GitHub repository or Drive folder (its notes keep the classic folders;
+  // Memory → Storage → Folders proposes the move).
+  const freshInstance = !(await isInstancePopulated()) && !hostChoosesVault();
+
   const { token } = bootstrapToken(claimId);
 
   // Phase 45 UX-04: SETNX-gated flush. If two browsers share a claim
@@ -137,6 +153,12 @@ async function welcomeInitHandler(ctx: PipelineContext): Promise<Response> {
   // setup code.
   await markInstanceInitialized();
   await clearSetupCode();
+  if (freshInstance) {
+    await seedNewVaultLayout(null).catch((err) => {
+      // The classic layout serves; the owner can choose `_brain/` in Memory → Storage.
+      console.info(`[Doggybrain first-run] vault layout not seeded: ${toMsg(err)}`);
+    });
+  }
 
   const proto = request.headers.get("x-forwarded-proto") || "https";
   const host = request.headers.get("host") || "your-instance.vercel.app";

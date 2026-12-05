@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useVaultLayout } from "./use-vault-layout";
 import { formatRelativeTime } from "@/core/relative-time";
 import { InfoTooltip } from "./settings/info-tooltip";
 import { ProfileHistory } from "./profile-history";
@@ -42,6 +43,7 @@ export function ProfileTab({
   vaultEnabled: boolean;
   initialPath: string;
 }) {
+  const layout = useVaultLayout();
   const [state, setState] = useState<DefaultProfileState | null>(null);
   const [saved, setSaved] = useState<DefaultProfileState | null>(null);
   const [info, setInfo] = useState<DefaultProfileInfo | null>(null);
@@ -243,12 +245,12 @@ export function ProfileTab({
                 type="text"
                 value={state.vaultPath}
                 onChange={(e) => setState({ ...state, vaultPath: e.target.value })}
-                placeholder="System/context.md"
+                placeholder={layout.contextPath}
                 className="w-full bg-bg-muted border border-border rounded-md px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent"
               />
               <p className="text-xs text-text-muted">
                 Path of the note in your memory, for example{" "}
-                <code className="font-mono">System/context.md</code>. Its own changes are kept by
+                <code className="font-mono">{layout.contextPath}</code>. Its own changes are kept by
                 your notes storage.
               </p>
             </div>

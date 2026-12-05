@@ -2,8 +2,8 @@ import { z } from "zod";
 import { getCallerVaultBackend } from "../lib/scoped";
 
 export const vaultMoveSchema = {
-  from: z.string().describe("Current path, e.g. Inbox/note.md"),
-  to: z.string().describe("New path, e.g. Veille/note.md"),
+  from: z.string().describe("Current path, e.g. Notes/note.md"),
+  to: z.string().describe("New path, e.g. Projects/note.md"),
   message: z.string().optional().describe("Change message (the Git commit message on GitHub)"),
   overwrite: z
     .boolean()

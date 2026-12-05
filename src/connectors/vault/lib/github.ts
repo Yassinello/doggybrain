@@ -39,6 +39,19 @@ function getConfig(): GithubTarget {
   return { pat, repo, branch: readConfig("GITHUB_BRANCH") || "main", root: "" };
 }
 
+/** The repository of the current call (LAY-09's move set reads it too). */
+export function githubTargetOfCall(): GithubTarget {
+  return getConfig();
+}
+
+export function githubHeaders(pat: string): Record<string, string> {
+  return headers(pat);
+}
+
+export function encodeRepoPath(path: string): string {
+  return encodeURIPath(path);
+}
+
 function headers(pat: string): Record<string, string> {
   return {
     Authorization: `Bearer ${pat}`,

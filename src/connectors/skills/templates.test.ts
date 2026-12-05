@@ -2,6 +2,7 @@
  * Kebab House phase 0 — ritual templates (RIT-01..04) and the master
  * relay (RLY-01/02). Spec: docs/specs/kebab-house-phase-0.md §4-5.
  */
+import { DEFAULT_LAYOUT, hasLayoutVars, renderLayoutVars } from "@/core/vault-layout";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { promises as fs, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -170,14 +171,20 @@ describe("template loader (RIT-01/02)", () => {
     expect(t.body.indexOf("**Fact**")).toBeLessThan(t.body.indexOf("**Profile**"));
   });
 
-  it("FIX-05 — remember and morning-brief use the same daily note (Inbox/, until LAY-04)", () => {
-    const daily = "`Inbox/YYYY-MM-DD.md`";
+  it("FIX-05 / LAY-04 — remember and morning-brief use the same daily note, from the layout", () => {
+    // The templates name it by variable; rendered, it is the layout's daily folder.
     for (const name of ["remember", "morning-brief"]) {
       const t = listSkillTemplates().find((x) => x.name === name)!;
-      expect(t.body, name).toContain(daily);
+      expect(t.body, name).toContain("`{{vault_daily_note}}`");
+      expect(renderLayoutVars(t.body, DEFAULT_LAYOUT), name).toContain("`Inbox/YYYY-MM-DD.md`");
+      const journal = renderLayoutVars(t.body, { ...DEFAULT_LAYOUT, dailyDir: "Journal/" });
+      expect(journal, name).toContain("`Journal/YYYY-MM-DD.md`");
+      expect(journal, name).not.toContain("Inbox/YYYY");
     }
     for (const t of listSkillTemplates()) {
-      expect(t.body, t.name).not.toMatch(/Journal\/YYYY/);
+      // LAY-04 contract: no template names the daily folder (or a system folder) itself.
+      expect(t.body, t.name).not.toMatch(/(Journal|Inbox)\/YYYY|Memory\/|Agents\/|System\/context/);
+      expect(hasLayoutVars(renderLayoutVars(t.body, DEFAULT_LAYOUT)), t.name).toBe(false);
     }
   });
 

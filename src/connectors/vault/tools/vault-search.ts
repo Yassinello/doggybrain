@@ -1,3 +1,4 @@
+import { getVaultLayoutState, zoneLayoutsOf } from "@/core/vault-layout-store";
 import { z } from "zod";
 import type { SearchResult, VaultBackend } from "../lib/backend";
 import {
@@ -24,7 +25,7 @@ import { VaultZonePathError } from "@/core/vault-zones";
 
 export const vaultSearchSchema = {
   query: z.string().describe("Search terms"),
-  folder: z.string().optional().describe("Filter by folder, e.g. Veille/"),
+  folder: z.string().optional().describe("Filter by folder, e.g. Projects/"),
   limit: z.number().int().min(1).max(100).optional().describe("Max results per page (default: 10)"),
   page: z.number().int().min(1).optional().describe("Page number for pagination (default: 1)"),
 };
@@ -104,6 +105,9 @@ function resultOf(h: HybridHit, terms: ReturnType<typeof queryTerms>, weak = fal
  * legacy search.
  */
 async function searchIndex(params: SearchParams, limit: number, page: number) {
+  // Rule 8 hides the agents folder of the layout (both layouts while
+  // reorganising). Read first: the index build below starts after it.
+  const layouts = zoneLayoutsOf(await getVaultLayoutState());
   const engine = getVaultSearchEngine();
   // Keep the index fresh: a background sync (or the first build) when due.
   try {
@@ -113,7 +117,7 @@ async function searchIndex(params: SearchParams, limit: number, page: number) {
   }
   if (queryTerms(params.query).length === 0) return { fallback: "query" } satisfies Fallback;
   if (params.folder) validateVaultPath(params.folder);
-  const filter = vaultReadFilter(vaultScopeOf(getCallerMeta()));
+  const filter = vaultReadFilter(vaultScopeOf(getCallerMeta()), layouts);
   let folder: { arg: string | undefined; ok: boolean };
   try {
     folder = filter.folder(params.folder);

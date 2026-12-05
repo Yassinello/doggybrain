@@ -9,7 +9,7 @@
 3. emails from the last 24 hours that need you (72 hours on Monday), when the client has a mail connector;
 4. your recent notes (`vault_recent`), including notes due to resurface.
 
-It ends with **Today**, **Needs you**, **Top 3** and **Heads-up**, then asks whether to adjust the Top 3. Once you agree, it can append the plan to today's note, `Inbox/YYYY-MM-DD.md` (the same note as the remember ritual).
+It ends with **Today**, **Needs you**, **Top 3** and **Heads-up**, then asks whether to adjust the Top 3. Once you agree, it can append the plan to today's note, `Inbox/YYYY-MM-DD.md` by default, or `<your daily notes folder>/YYYY-MM-DD.md` (Memory → Storage → Folders): the same note as the remember ritual.
 
 **Needs:** the profile. Calendar and mail are best taken from your client's native connectors (Google, Microsoft); the brief says which sources it could not reach.
 

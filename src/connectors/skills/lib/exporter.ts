@@ -13,15 +13,18 @@ import {
   toAgentName,
 } from "./bundle";
 import { skillMdFor } from "./library";
+import { getVaultLayout } from "@/core/vault-layout-store";
 
 /** Root manifest used by the native-sync one-liner to prune removed skills. */
 export const LIBRARY_MANIFEST = ".kebab-skills.json";
 
 export async function exportSkillZip(skill: Skill): Promise<Uint8Array> {
+  // LAY-04: the skill leaves Doggybrain — its vault variables are rendered now.
+  const layout = await getVaultLayout();
   return buildSkillsZip([
     {
       name: toAgentName(skill.id),
-      skillMd: skillMdFor(skill),
+      skillMd: skillMdFor(skill, layout),
       files: await getSkillFiles(skill.id),
     },
   ]);
@@ -59,10 +62,11 @@ export async function exportLibraryZip(
     .filter((s) => isSkillVisible(s.tags ?? [], scope))
     .sort((a, b) => a.id.localeCompare(b.id));
   const entries = [];
+  const layout = await getVaultLayout();
   for (const s of skills) {
     entries.push({
       name: toAgentName(s.id),
-      skillMd: skillMdFor(s),
+      skillMd: skillMdFor(s, layout),
       files: await getSkillFiles(s.id),
     });
   }

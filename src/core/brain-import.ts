@@ -84,6 +84,20 @@ import {
   storageBackend,
 } from "@/connectors/vault/lib/select";
 import { saveDashboardCredentials } from "@/connectors/vault/lib/search/credentials";
+import { getVaultLayout, isReorganizing } from "./vault-layout-store";
+import {
+  deriveLayout,
+  layoutMappings,
+  mapPath,
+  LAYOUT_FOLDER_FIELDS,
+  mapZoneFolder,
+  parseStoredLayout,
+  resolveLayout,
+  validateLayout,
+  VAULT_LAYOUT_KV_KEY,
+  type LayoutMapping,
+  type VaultLayout,
+} from "./vault-layout";
 
 export const IMPORT_JOB_KEY = "brainmove:job";
 const LOCK_KEY = "brainmove:lock";
@@ -186,6 +200,7 @@ export function validateManifest(raw: unknown): BrainManifest {
     }
   }
   const app = isRecord(raw.app) ? raw.app : {};
+  const layout = parseManifestLayout(raw.layout);
   return {
     format: BRAIN_FORMAT,
     version,
@@ -203,7 +218,54 @@ export function validateManifest(raw: unknown): BrainManifest {
     secrets: { included, count: typeof secrets?.count === "number" ? secrets.count : 0 },
     counts,
     files,
+    ...(layout ? { layout } : {}),
   };
+}
+
+/** LAY-06: the layout named by a manifest (absent from files made before lot C). */
+function parseManifestLayout(raw: unknown): BrainManifest["layout"] | undefined {
+  if (!isRecord(raw)) return undefined;
+  const str = (v: unknown) => (typeof v === "string" && v.length <= 300 ? v : null);
+  const systemDir = str(raw.systemDir);
+  if (systemDir === null) return undefined;
+  const base = deriveLayout(systemDir);
+  return {
+    systemDir,
+    memoryDir: str(raw.memoryDir) || base.memoryDir,
+    agentsDir: str(raw.agentsDir) || base.agentsDir,
+    contextPath: str(raw.contextPath) || base.contextPath,
+    dailyDir: str(raw.dailyDir) || base.dailyDir,
+    articlesDir: str(raw.articlesDir) ?? base.articlesDir,
+  };
+}
+
+/** The exporting instance's layout (a file made before lot C: the classic folders). */
+function sourceLayoutOf(manifest: BrainManifest): VaultLayout {
+  const l = manifest.layout;
+  return l ? { ...deriveLayout(l.systemDir), ...l } : deriveLayout("");
+}
+
+/**
+ * LAY-06: how the file's paths become this instance's — the memory and
+ * agents folders and the profile note follow this instance's layout. None
+ * when the notes stay in their storage (referenced): they keep their layout.
+ */
+async function importMappings(manifest: BrainManifest): Promise<LayoutMapping[]> {
+  if (manifest.notes.mode === "referenced") return [];
+  return layoutMappings(sourceLayoutOf(manifest), await getVaultLayout());
+}
+
+function mappingsNote(m: readonly LayoutMapping[]): string {
+  return `Paths follow this instance's folders: ${m.map((x) => `${x.from} → ${x.to}`).join(", ")}.`;
+}
+
+/**
+ * The layout setting of the file is written only when the notes stay in
+ * their storage (referenced): the notes keep their folders. Included notes
+ * are transposed to this instance's layout instead.
+ */
+function keepsLayoutHere(item: BrainItem, manifest: BrainManifest): boolean {
+  return item.id === VAULT_LAYOUT_KV_KEY && manifest.notes.mode === "included";
 }
 
 /** Check a data file against the manifest. Throws on a changed or unknown file. */
@@ -475,12 +537,44 @@ function count(r: CategoryReport, s: Status, label: string): void {
   }
 }
 
+/** Vault spec lot C: nothing is imported while the vault is being reorganized. */
+async function refuseWhileReorganizing(): Promise<void> {
+  if (await isReorganizing()) {
+    throw new BrainImportError(
+      "busy",
+      "Your vault is being reorganized (Memory → Storage → Folders): import once it is finished."
+    );
+  }
+}
+
 /** The value a setting takes here (the storage choice follows the notes mode). */
 async function adaptSetting(
   item: BrainItem,
   manifest: BrainManifest,
   kv: KVStore
 ): Promise<BrainItem | null> {
+  if (item.id === VAULT_LAYOUT_KV_KEY) {
+    // LAY-06 (review): a layout from a file is checked like one chosen on the
+    // screen (no dot folder, no nesting…); an invalid one is not written.
+    const raw = item.keys[VAULT_LAYOUT_KV_KEY];
+    const stored = parseStoredLayout(raw);
+    let given: Record<string, unknown> = {};
+    try {
+      given = JSON.parse(raw ?? "{}") as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+    // A field dropped by the parser (a dot folder…) makes the whole layout invalid.
+    const dropped = LAYOUT_FOLDER_FIELDS.some((f) => f in given && !(f in (stored ?? {})));
+    if (!stored || dropped || !validateLayout(resolveLayout(stored)).ok) return null;
+    return { ...item, keys: { [VAULT_LAYOUT_KV_KEY]: JSON.stringify(stored) } };
+  }
+  if (item.id === "settings:contextPath" && manifest.notes.mode === "included") {
+    // LAY-06: the profile note moves with the layout.
+    const value = item.keys["settings:contextPath"];
+    const mapped = value ? mapPath(value, await importMappings(manifest)) : null;
+    return mapped ? { ...item, keys: { "settings:contextPath": mapped } } : item;
+  }
   if (item.id !== "settings:vaultStorage") return item;
   const parsed = parseVaultStorageSettings(item.keys["settings:vaultStorage"]);
   if (!parsed) return null;
@@ -537,6 +631,10 @@ export async function inspectFile(
     const view = new TargetView(kv);
     const storage: StorageChange[] = [];
     for (const raw of items) {
+      if (keepsLayoutHere(raw, manifest)) {
+        r.unchanged++;
+        continue;
+      }
       const item = itemCategory === "settings" ? await adaptSetting(raw, manifest, kv) : raw;
       if (!item) {
         r.skipped++;
@@ -659,7 +757,10 @@ export async function inspectFile(
     } catch (err) {
       throw new BrainImportError("invalid", `Could not list the notes here: ${toMsg(err)}`, 502);
     }
-    for (const e of entries) {
+    const mappings = await importMappings(manifest);
+    if (mappings.length) r.notes.push(mappingsNote(mappings));
+    for (const raw of entries) {
+      const e = { ...raw, p: mapPath(raw.p, mappings) ?? raw.p };
       const there = tree.get(e.p);
       const version = kind === "drive" ? e.m : e.g;
       if (kind === "kv" && e.s > KV_VAULT_LIMITS.maxNoteBytes) {
@@ -867,6 +968,7 @@ export async function startImport(
   opts: { confirmRights?: boolean; confirmStorage?: boolean } = {}
 ): Promise<BrainImportJob> {
   const manifest = validateManifest(manifestRaw);
+  await refuseWhileReorganizing();
   const kv = getContextKVStore();
   const current = await readImportJob(kv);
   if (current && current.phase !== "done") {
@@ -955,6 +1057,7 @@ export async function applyImportFile(
 ): Promise<BrainImportJob> {
   const kv = getContextKVStore();
   const budgetMs = opts.budgetMs ?? 40_000;
+  await refuseWhileReorganizing();
   return withLock(kv, budgetMs, async () => {
     const job = await readImportJob(kv);
     if (!job || job.phase === "done") {
@@ -1078,6 +1181,8 @@ async function applyData(
   }
   if (path === DATA_FILES.profiles) {
     const r = counters(job, "profiles");
+    // LAY-06: a work folder under the file's agents folder follows this instance's.
+    const mappings = await importMappings(job.manifest);
     for (const p of Array.isArray(data.profiles) ? data.profiles : []) {
       // B-04: a profile that gives its clients more rights is written only
       // once the owner confirmed it (checked again here, against now).
@@ -1092,7 +1197,7 @@ async function applyData(
           continue;
         }
       }
-      const out = await importBrainProfile(p as BrainProfile, {
+      const out = await importBrainProfile(transposeZones(p as BrainProfile, mappings), {
         overwrite: job.strategy === "replace",
       });
       if (out.kind === "skipped") {
@@ -1132,6 +1237,10 @@ async function applyItems(
   let storageSetting: string | null = null;
   const storageSkipped: string[] = [];
   for (const raw of items) {
+    if (keepsLayoutHere(raw, job.manifest)) {
+      r.unchanged++;
+      continue;
+    }
     const item = category === "settings" ? await adaptSetting(raw, job.manifest, kv) : raw;
     if (!item) {
       r.failed++;
@@ -1343,6 +1452,18 @@ async function readOrNull(vault: VaultBackend, path: string) {
 
 const NOTES_SAVE_EVERY = 10;
 
+/** LAY-06: a profile's work and read folders under this instance's layout. */
+function transposeZones(p: BrainProfile, mappings: readonly LayoutMapping[]): BrainProfile {
+  if (!mappings.length || !isRecord(p)) return p;
+  const map = (z: unknown) =>
+    Array.isArray(z) ? z.map((f) => (typeof f === "string" ? mapZoneFolder(f, mappings) : f)) : z;
+  return {
+    ...p,
+    ...(p.vaultWrite ? { vaultWrite: map(p.vaultWrite) as string[] } : {}),
+    ...(p.vaultRead ? { vaultRead: map(p.vaultRead) as string[] } : {}),
+  };
+}
+
 async function applyNotes(
   job: BrainImportJob,
   path: string,
@@ -1355,6 +1476,7 @@ async function applyNotes(
       isRecord(n) && typeof n.p === "string" && typeof n.c === "string"
   );
   const { kind, vault } = targetVault();
+  const mappings = await importMappings(job.manifest);
   let i = job.cursor?.file === path ? job.cursor.index : 0;
   let sinceSave = 0;
   for (; i < notes.length; i++) {
@@ -1362,7 +1484,9 @@ async function applyNotes(
       job.cursor = { file: path, index: i };
       return false;
     }
-    const note = notes[i]!;
+    const raw = notes[i]!;
+    // LAY-06: the file's memory and agents folders and profile note → this instance's.
+    const note = { ...raw, p: mapPath(raw.p, mappings) ?? raw.p };
     try {
       validateVaultWritePath(note.p);
       if (kind === "kv" && Buffer.byteLength(note.c, "utf8") > KV_VAULT_LIMITS.maxNoteBytes) {

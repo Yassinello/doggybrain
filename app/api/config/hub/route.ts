@@ -16,6 +16,7 @@ import { templateCatalog } from "@/connectors/skills/lib/templates";
 import { getVaultBackend } from "@/connectors/vault/lib/select";
 import { readSetupState, setupStateKey } from "@/connectors/context/tools/setup";
 import { loadMemoryNotes } from "@/connectors/memory/lib/store";
+import { getVaultLayout } from "@/core/vault-layout-store";
 import { parseMemoryNote } from "@/connectors/memory/lib/format";
 import { listProposalEntries, type ProposalType } from "@/core/brain-proposals";
 import { listAuditEvents } from "@/core/audit";
@@ -186,7 +187,7 @@ async function notesPart(): Promise<HubSummary["notes"]> {
 
 async function factsPart(): Promise<HubSummary["facts"]> {
   const { notes } = await withTimeout(
-    loadMemoryNotes(getVaultBackend()),
+    loadMemoryNotes(getVaultBackend(), (await getVaultLayout()).memoryDir),
     NOTES_TIMEOUT_MS,
     "Facts"
   );

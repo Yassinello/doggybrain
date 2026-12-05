@@ -37,6 +37,8 @@ A ritual only helps if you run it. Doggybrain never starts a conversation on its
 
 ## Facts: `Memory/`
 
+The folders below are those of an instance without a system folder. With the `_brain/` layout (Memory → Storage → Folders), facts live in `_brain/memory/`, agents in `_brain/agents/<name>/`, and the daily note in the daily notes folder you chose (`Journal/`, for example): the rituals name them through `{{vault_…}}` variables rendered with your layout.
+
 Lasting facts (who someone is, what they prefer, what was decided, a date) are kept with `memory_remember`, one note per subject under `Memory/<subject>.md`, in a format Obsidian and Basic Memory read as is:
 
 ```markdown
