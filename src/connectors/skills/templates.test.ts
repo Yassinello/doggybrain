@@ -170,6 +170,17 @@ describe("template loader (RIT-01/02)", () => {
     expect(t.body.indexOf("**Fact**")).toBeLessThan(t.body.indexOf("**Profile**"));
   });
 
+  it("FIX-05 — remember and morning-brief use the same daily note (Inbox/, until LAY-04)", () => {
+    const daily = "`Inbox/YYYY-MM-DD.md`";
+    for (const name of ["remember", "morning-brief"]) {
+      const t = listSkillTemplates().find((x) => x.name === name)!;
+      expect(t.body, name).toContain(daily);
+    }
+    for (const t of listSkillTemplates()) {
+      expect(t.body, t.name).not.toMatch(/Journal\/YYYY/);
+    }
+  });
+
   it("MEM-06 — docs/rituals documents the agent working-memory convention", () => {
     const doc = readFileSync(path.resolve(__dirname, "../../../docs/rituals/README.md"), "utf-8");
     expect(doc).toMatch(/## Agent working memory/);

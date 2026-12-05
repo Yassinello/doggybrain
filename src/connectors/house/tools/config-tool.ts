@@ -3,7 +3,9 @@ import type { ToolResult } from "@/core/types";
 import { getCallerMeta } from "@/core/token-scope";
 import { getCurrentTenantId } from "@/core/request-context";
 import { getInstanceConfigAsync } from "@/core/config";
-import { listDevices, type DeviceRow } from "@/core/devices";
+import { getMainKey, listDevices, mainKeyRow, type DeviceRow } from "@/core/devices";
+import { listBrainProfiles, MODE_LABELS, type BrainProfile } from "@/core/brain-profiles";
+import { readWeekUsage, recentWeeks, usageCountersEnabled, usageSegment } from "@/core/usage";
 import { listProfiles } from "@/core/profiles";
 import { getDisabledTools } from "@/core/tool-toggles";
 import {
@@ -118,40 +120,116 @@ function proposerScope(): ProposerScope {
   return { selfId: meta?.tokenId ?? null, restricted: !view.full, access: meta?.access };
 }
 
-function clientRow(d: DeviceRow, selfId: string | null) {
+type ProfileRef = { id: string; name: string };
+
+function clientRow(
+  d: DeviceRow,
+  selfId: string | null,
+  profiles: ReadonlyMap<string, ProfileRef>,
+  mainKey: MainKeyUsage | null
+) {
+  const profile = d.profileId ? (profiles.get(d.profileId) ?? null) : null;
+  const isMain = mainKey !== null && d.tokenId === mainKey.tokenId;
   return {
     id: d.tokenId,
-    label: d.label,
+    // The main key without a name of its own is named as the dashboard names it.
+    label: isMain && (!d.label || d.label === "unnamed") ? "Main key" : d.label,
+    ...(isMain ? { kind: "main-key" } : {}),
     access: d.access ?? "full",
-    profile: d.profile ?? "default",
+    // FIX-03: the Profiles v3 profile the client uses (null = its own settings).
+    profile_id: d.profileId ?? null,
+    profile_name: profile?.name ?? null,
+    // The legacy named profile is an instructions document (core/profiles.ts).
+    instructions: d.profile ?? "default",
     last_seen: d.lastSeenAt,
+    ...(isMain ? { calls_this_week: mainKey.thisWeek, calls_last_week: mainKey.lastWeek } : {}),
     ...(d.tokenId === selfId ? { this_client: true } : {}),
   };
+}
+
+interface MainKeyUsage {
+  tokenId: string;
+  thisWeek: number | null;
+  lastWeek: number | null;
+}
+
+/**
+ * FIX-03: calls made with the main key this ISO week and the previous one,
+ * from the weekly `usage:` counters (keyed by the client's label, else its
+ * token id). `null` when the counters are off.
+ */
+async function mainKeyCalls(row: DeviceRow): Promise<Omit<MainKeyUsage, "tokenId">> {
+  if (!usageCountersEnabled()) return { thisWeek: null, lastWeek: null };
+  const names = new Set([usageSegment(row.tokenId)]);
+  if (row.label) names.add(usageSegment(row.label));
+  const count = async (week: string): Promise<number | null> => {
+    try {
+      const w = await readWeekUsage(week, Number.MAX_SAFE_INTEGER);
+      return w.clients.filter((c) => names.has(c.name)).reduce((n, c) => n + c.count, 0);
+    } catch {
+      return null;
+    }
+  };
+  const [thisWeek, lastWeek] = recentWeeks(2);
+  return { thisWeek: await count(thisWeek!), lastWeek: await count(lastWeek!) };
+}
+
+/** The main key's row: the listed one, or built for the bootstrap token. */
+async function withMainKey(
+  rows: DeviceRow[]
+): Promise<{ rows: DeviceRow[]; main: MainKeyUsage | null }> {
+  const main = await getMainKey().catch(() => null);
+  if (!main) return { rows, main: null };
+  let row = rows.find((r) => r.tokenId === main.tokenId);
+  if (!row) {
+    const built = await mainKeyRow(main, rows).catch(() => null);
+    if (!built || built.label.includes("(revoked")) return { rows, main: null };
+    const { source: _source, ...plain } = built;
+    row = plain;
+    rows = [plain, ...rows];
+  }
+  return { rows, main: { tokenId: main.tokenId, ...(await mainKeyCalls(row)) } };
 }
 
 async function handleGet(): Promise<ToolResult> {
   const scope = proposerScope();
   const rootOnly = getCurrentTenantId() === null;
-  const [cfg, devices, disabled, connectors, profiles] = await Promise.all([
+  const [cfg, devices, disabled, connectors, instructions, brainProfiles] = await Promise.all([
     getInstanceConfigAsync(getCurrentTenantId()),
     rootOnly ? listDevices().catch(() => [] as DeviceRow[]) : Promise.resolve([] as DeviceRow[]),
     getDisabledTools(),
     listConnectorStatuses().catch(() => []),
     listProfiles().catch(() => []),
+    listBrainProfiles().catch(() => [] as BrainProfile[]),
   ]);
   const usable = devices.filter(
     (d) => d.label !== "corrupt entry" && !d.label.includes("(revoked")
   );
-  const visible = scope.restricted ? usable.filter((d) => d.tokenId === scope.selfId) : usable;
+  const { rows, main } = rootOnly
+    ? await withMainKey(usable)
+    : { rows: usable, main: null as MainKeyUsage | null };
+  const visible = scope.restricted ? rows.filter((d) => d.tokenId === scope.selfId) : rows;
+  const byId = new Map(brainProfiles.map((p) => [p.id, { id: p.id, name: p.name }]));
+  // A restricted caller only sees its own client, so only that client's profile.
+  const shownProfiles = scope.restricted
+    ? brainProfiles.filter((p) => visible.some((d) => d.profileId === p.id))
+    : brainProfiles;
   return json({
     instance: {
       displayName: cfg.displayName,
       timezone: cfg.timezone,
       locale: cfg.locale,
     },
-    clients: visible.map((d) => clientRow(d, scope.selfId)),
+    clients: visible.map((d) => clientRow(d, scope.selfId, byId, main)),
     clients_shown: scope.restricted ? "this client only" : "all",
-    profiles: profiles.map((p) => p.name),
+    profiles: shownProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      mode: p.mode,
+      mode_label: MODE_LABELS[p.mode],
+      clients: visible.filter((d) => d.profileId === p.id).map((d) => d.tokenId),
+    })),
+    instructions: instructions.map((p) => p.name),
     disabled_tools: [...disabled].sort(),
     connectors: connectors.map((c) => ({
       id: c.id,

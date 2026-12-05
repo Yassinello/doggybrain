@@ -67,6 +67,8 @@ export interface DriveClient {
   json<T>(url: string, req?: DriveRequest): Promise<T>;
   /** Raw text response (file content). */
   text(url: string, req?: DriveRequest): Promise<string>;
+  /** Raw bytes (file content, FIX-02: checked before being read as text). */
+  bytes(url: string, req?: DriveRequest): Promise<Uint8Array>;
 }
 
 function reasonOf(body: string): { reason: string | null; message: string } {
@@ -145,6 +147,9 @@ export function createDriveClient(deps: DriveClientDeps): DriveClient {
     },
     async text(url: string, req?: DriveRequest): Promise<string> {
       return (await send(url, req)).text();
+    },
+    async bytes(url: string, req?: DriveRequest): Promise<Uint8Array> {
+      return new Uint8Array(await (await send(url, req)).arrayBuffer());
     },
   };
 }

@@ -170,7 +170,12 @@ export const EPHEMERAL_KEY_PREFIXES: readonly string[] = [
  * deleted by a "replace" import (the index notices the restored notes by
  * comparing their versions at its next sync).
  */
-export const DERIVED_KEY_PREFIXES: readonly string[] = ["vsearch:"];
+export const DERIVED_KEY_PREFIXES: readonly string[] = [
+  "vsearch:",
+  // Vault spec FIX-06: the files of each GitHub commit, cached for
+  // vault_recent (immutable, 30 days, refetched when missing).
+  "vcommit:",
+];
 
 export function isDerivedKey(key: string): boolean {
   const k = stripTenantPrefix(key);

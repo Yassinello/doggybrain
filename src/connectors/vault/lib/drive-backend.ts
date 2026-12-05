@@ -28,7 +28,12 @@
  * Doggybrain only touches the chosen folder and what is inside it: every
  * request names a file found under that folder (or the folder itself).
  */
-import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
+import {
+  VaultConflictError,
+  VaultNotFoundError,
+  VaultUnreadableFileError,
+} from "@/core/connector-errors";
+import { assertReadableSize, binaryKindOfMime, decodeNoteBytes } from "./file-kind";
 import { listAccounts } from "@/core/connector-accounts";
 import { evictGoogleTokenCache, getGoogleAccessToken } from "@/connectors/google/lib/google-auth";
 import { toMsg } from "@/core/error-utils";
@@ -291,10 +296,25 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
     path: string,
     fromCache: boolean
   ): Promise<VaultFile> {
+    // FIX-02: refuse a file that is not a text note (by its metadata first,
+    // then by its bytes) instead of returning a corrupted text.
+    const declared = Number(meta.size ?? 0) || 0;
+    const mimeKind = binaryKindOfMime(meta.mimeType);
+    assertReadableSize(path, declared, mimeKind ?? "file");
+    if (mimeKind) {
+      throw new VaultUnreadableFileError(path, {
+        reason: "binary",
+        kind: mimeKind,
+        size: declared,
+      });
+    }
     let content: string;
     try {
-      content = await client.text(
-        `${DRIVE_API}/files/${encodeURIComponent(meta.id)}?alt=media&supportsAllDrives=true`
+      content = decodeNoteBytes(
+        path,
+        await client.bytes(
+          `${DRIVE_API}/files/${encodeURIComponent(meta.id)}?alt=media&supportsAllDrives=true`
+        )
       );
     } catch (err) {
       if (err instanceof DriveApiError && err.status === 404) {

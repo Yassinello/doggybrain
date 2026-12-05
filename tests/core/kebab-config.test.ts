@@ -89,9 +89,30 @@ vi.mock("@/core/config", () => ({
   }),
 }));
 
+/** FIX-03: the main key (null = none, as with only managed keys). */
+let mainKey: { token: string; tokenId: string; source: "env" | "bootstrap" } | null = null;
+let brainProfiles: { id: string; name: string; mode: "read" | "memory" | "assist" | "full" }[] = [];
+/** Weekly usage counters by ISO week: client name → count. */
+let usageByWeek: Record<string, Record<string, number>> = {};
+
 vi.mock("@/core/devices", async (orig) => ({
   ...(await orig<typeof import("@/core/devices")>()),
   listDevices: async () => devices.map((d) => ({ ...d })),
+  getMainKey: async () => mainKey,
+  mainKeyRow: async (main: { tokenId: string; source: string }) => ({
+    tokenId: main.tokenId,
+    label: "unnamed",
+    createdAt: "unknown",
+    lastSeenAt: "2026-12-04T08:00:00Z",
+    connectors: null,
+    skillTags: null,
+    profile: null,
+    kind: "token",
+    access: "full",
+    writeAllowed: true,
+    profileId: "default",
+    source: main.source,
+  }),
   setDeviceAccessLevel: vi.fn(async (id: string, access: Dev["access"]) => {
     const d = devices.find((x) => x.tokenId === id);
     if (d) d.access = access;
@@ -109,6 +130,24 @@ vi.mock("@/core/devices", async (orig) => ({
 vi.mock("@/core/profiles", async (orig) => ({
   ...(await orig<typeof import("@/core/profiles")>()),
   listProfiles: async () => [{ name: "default" }, { name: "work" }],
+}));
+
+vi.mock("@/core/brain-profiles", async (orig) => ({
+  ...(await orig<typeof import("@/core/brain-profiles")>()),
+  listBrainProfiles: async () => brainProfiles.map((p) => ({ ...p })),
+}));
+
+vi.mock("@/core/usage", async (orig) => ({
+  ...(await orig<typeof import("@/core/usage")>()),
+  usageCountersEnabled: () => true,
+  readWeekUsage: async (week: string) => ({
+    week,
+    total: 0,
+    notes: 0,
+    tools: [],
+    skills: [],
+    clients: Object.entries(usageByWeek[week] ?? {}).map(([name, count]) => ({ name, count })),
+  }),
 }));
 
 vi.mock("@/core/tool-toggles", () => ({
@@ -195,6 +234,9 @@ beforeEach(() => {
   };
   currentTenantId = null;
   caller.meta = null;
+  mainKey = null;
+  brainProfiles = [{ id: "default", name: "Default", mode: "full" }];
+  usageByWeek = {};
   Object.assign(instance, {
     displayName: "Doggybrain",
     timezone: "Europe/Paris",
@@ -298,11 +340,17 @@ describe("kebab_config get", () => {
       id: "bbbb2222",
       label: "Laptop",
       access: "full",
-      profile: "work",
+      profile_id: null,
+      profile_name: null,
+      instructions: "work",
       last_seen: null,
     });
     expect(r.disabled_tools).toEqual(["vault_delete"]);
-    expect(r.profiles).toEqual(["default", "work"]);
+    // FIX-03: Profiles v3 profiles; the legacy named profiles are instructions.
+    expect(r.profiles).toEqual([
+      { id: "default", name: "Default", mode: "full", mode_label: "Acts directly", clients: [] },
+    ]);
+    expect(r.instructions).toEqual(["default", "work"]);
     expect(r.connectors).toEqual([
       { id: "vault", label: "Memory Vault", status: "active" },
       {
@@ -326,7 +374,9 @@ describe("kebab_config get", () => {
           id: "aaaa1111",
           label: "Claude",
           access: "read",
-          profile: "default",
+          profile_id: null,
+          profile_name: null,
+          instructions: "default",
           last_seen: "2026-11-17T10:00:00Z",
           this_client: true,
         },
@@ -334,6 +384,98 @@ describe("kebab_config get", () => {
     }
     caller.meta = meta("bbbb2222", "full");
     expect((out(await call({ action: "get" })).clients as unknown[]).length).toBe(2);
+  });
+
+  it("FIX-03 — lists the Profiles v3 profiles by name and points each client to its profile", async () => {
+    brainProfiles = [
+      { id: "default", name: "Default", mode: "full" },
+      { id: "chief-of-staff", name: "Chief of Staff", mode: "assist" },
+    ];
+    devices[0]!.profileId = "chief-of-staff";
+    const r = out(await call({ action: "get" }));
+    expect(r.profiles).toEqual([
+      { id: "default", name: "Default", mode: "full", mode_label: "Acts directly", clients: [] },
+      {
+        id: "chief-of-staff",
+        name: "Chief of Staff",
+        mode: "assist",
+        mode_label: "Asks first",
+        clients: ["aaaa1111"],
+      },
+    ]);
+    expect((r.clients as Record<string, unknown>[])[0]).toMatchObject({
+      id: "aaaa1111",
+      profile_id: "chief-of-staff",
+      profile_name: "Chief of Staff",
+      instructions: "default",
+    });
+
+    // A restricted client sees its own profile only.
+    caller.meta = meta("aaaa1111", "read");
+    const own = out(await call({ action: "get" }));
+    expect((own.profiles as { id: string }[]).map((p) => p.id)).toEqual(["chief-of-staff"]);
+  });
+
+  it("FIX-03 — marks the main key with its last use and its calls (weekly counters)", async () => {
+    const { recentWeeks } = await import("@/core/usage");
+    const { tokenId } = await import("@/core/auth");
+    const [thisWeek, lastWeek] = recentWeeks(2);
+    const id = tokenId(STATIC_TOKEN);
+    // The main key is listed among the clients (MCP_AUTH_TOKEN): its row is marked.
+    devices.push({
+      tokenId: id,
+      label: "Desktop",
+      createdAt: "2026-09-01",
+      lastSeenAt: "2026-12-05T09:00:00Z",
+      connectors: null,
+      skillTags: null,
+      profile: null,
+      access: "full",
+      profileId: "default",
+    });
+    mainKey = { token: STATIC_TOKEN, tokenId: id, source: "env" };
+    usageByWeek = {
+      [thisWeek!]: { Desktop: 40, [id]: 2, Claude: 7 },
+      [lastWeek!]: { Desktop: 100 },
+    };
+    const r = out(await call({ action: "get" }));
+    const rows = r.clients as Record<string, unknown>[];
+    expect(rows.filter((c) => c.kind === "main-key")).toEqual([
+      {
+        id,
+        label: "Desktop",
+        kind: "main-key",
+        access: "full",
+        profile_id: "default",
+        profile_name: "Default",
+        instructions: "default",
+        last_seen: "2026-12-05T09:00:00Z",
+        calls_this_week: 42,
+        calls_last_week: 100,
+      },
+    ]);
+    expect(rows.find((c) => c.id === "aaaa1111")).not.toHaveProperty("kind");
+    expect((r.profiles as { id: string; clients: string[] }[])[0]!.clients).toEqual([id]);
+  });
+
+  it("FIX-03 — adds the bootstrap main key when it is not among the listed clients", async () => {
+    mainKey = {
+      token: "bootstrap-token-value-for-tests",
+      tokenId: "cccc3333",
+      source: "bootstrap",
+    };
+    const r = out(await call({ action: "get" }));
+    const rows = r.clients as Record<string, unknown>[];
+    expect(rows.map((c) => c.id)).toEqual(["cccc3333", "aaaa1111", "bbbb2222"]);
+    expect(rows[0]).toMatchObject({
+      label: "Main key",
+      kind: "main-key",
+      last_seen: "2026-12-04T08:00:00Z",
+      calls_this_week: 0,
+      calls_last_week: 0,
+    });
+    expect(JSON.stringify(r)).not.toContain("bootstrap-token-value-for-tests");
+    expect(rows[0]).not.toHaveProperty("source");
   });
 
   it("never returns a token, key or credential value", async () => {

@@ -1,7 +1,10 @@
-import { VaultNotFoundError, VaultAuthError } from "@/core/connector-errors";
+import { VaultAuthError, VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
 import { fetchWithTimeout } from "@/core/fetch-utils";
 import { getConfig as readConfig } from "@/core/config-facade";
+import { getContextKVStore } from "@/core/request-context";
+import type { KVStore } from "@/core/kv-store";
 import { noteProvenance } from "./provenance";
+import { assertReadableSize, decodeNoteBytes } from "./file-kind";
 import { validateVaultPath, validateVaultWritePath } from "./paths";
 import {
   bestSnippet,
@@ -17,6 +20,8 @@ import { currentGithubTarget, fromRepoPath, toRepoPath, type GithubTarget } from
 const GITHUB_API = "https://api.github.com";
 // Phase 44 SCM-05b: 10s default preserved from prior local helper.
 const FETCH_TIMEOUT = 10_000;
+/** FIX-02: a raw read can carry up to 10 MB. */
+const RAW_FETCH_TIMEOUT = 20_000;
 
 /**
  * MST-01: the repository of the current call — the Memory → Storage setting
@@ -34,7 +39,7 @@ function getConfig(): GithubTarget {
   return { pat, repo, branch: readConfig("GITHUB_BRANCH") || "main", root: "" };
 }
 
-function headers(pat: string): HeadersInit {
+function headers(pat: string): Record<string, string> {
   return {
     Authorization: `Bearer ${pat}`,
     Accept: "application/vnd.github.v3+json",
@@ -129,15 +134,38 @@ export async function vaultRead(path: string): Promise<VaultFile> {
   }
 
   const data = (await res.json()) as GitHubContentResponse;
-  const content = Buffer.from(data.content, "base64").toString("utf-8");
+  const repoPath = fromRepoPath(t, data.path) ?? path;
+  // FIX-02: over 1 MB the Contents API answers without the content
+  // (`encoding: "none"`); read the bytes with the raw media type, up to
+  // MAX_NOTE_READ_BYTES. A binary file is refused instead of being decoded.
+  assertReadableSize(repoPath, data.size ?? 0);
+  const withoutContent = data.encoding === "none" || (!data.content && (data.size ?? 0) > 0);
+  const bytes = withoutContent ? await readRaw(t, path) : Buffer.from(data.content ?? "", "base64");
+  const content = decodeNoteBytes(repoPath, bytes);
 
   return {
-    path: fromRepoPath(t, data.path) ?? path,
+    path: repoPath,
     name: data.name,
     sha: data.sha,
     content,
     size: data.size,
   };
+}
+
+/** FIX-02: a file's bytes through the raw media type (files over 1 MB). */
+async function readRaw(t: GithubTarget, path: string): Promise<Uint8Array> {
+  const res = await fetchWithTimeout(
+    `${GITHUB_API}/repos/${t.repo}/contents/${encodeURIPath(toRepoPath(t, path))}`,
+    { headers: { ...headers(t.pat), Accept: "application/vnd.github.raw" } },
+    RAW_FETCH_TIMEOUT
+  );
+  if (!res.ok) {
+    if (res.status === 404) throw new VaultNotFoundError(path);
+    if (res.status === 401 || res.status === 403)
+      throw new VaultAuthError(`GitHub API ${res.status} for ${path}`);
+    throw new Error(`GitHub API error: ${res.status}`);
+  }
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 /**
@@ -178,6 +206,18 @@ export async function vaultReadBlob(sha: string): Promise<{
 }
 
 // --- Write (create or update) ---
+
+/**
+ * FIX-01 (vault spec, lot 0): GitHub's answer when the version given with a
+ * write or a delete is not the file's current one — 409 (the `sha` is
+ * stale), or 422 about the `sha` (the file was created or changed between
+ * the read and the write: "\"sha\" wasn't supplied"). Other 422s (an invalid
+ * path, a body GitHub refuses) stay ordinary errors.
+ */
+export function isShaConflict(status: number, body: string): boolean {
+  if (status === 409) return true;
+  return status === 422 && /\bsha\b/i.test(body);
+}
 
 export async function vaultWrite(
   path: string,
@@ -222,6 +262,7 @@ export async function vaultWrite(
 
   if (!putRes.ok) {
     const err = await putRes.text();
+    if (isShaConflict(putRes.status, err)) throw new VaultConflictError(path);
     throw new Error(`GitHub PUT error: ${putRes.status} — ${err}`);
   }
 
@@ -274,6 +315,7 @@ export async function vaultDelete(
 
   if (!delRes.ok) {
     const err = await delRes.text();
+    if (isShaConflict(delRes.status, err)) throw new VaultConflictError(path);
     throw new Error(`GitHub DELETE error: ${delRes.status} — ${err}`);
   }
 
@@ -537,6 +579,66 @@ async function treeGrep(
 
 // --- Recent commits (files modified recently) ---
 
+/** FIX-06: at most this many commits are walked per call… */
+export const RECENT_MAX_COMMITS = 300;
+/** …and for at most this long (the notes found so far are returned). */
+export const RECENT_TIME_BUDGET_MS = 8_000;
+/** FIX-06: commit details are immutable — cached per SHA (derived data, never exported). */
+export const COMMIT_CACHE_PREFIX = "vcommit:";
+const COMMIT_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
+const COMMITS_PER_PAGE = 100;
+const DETAIL_CONCURRENCY = 8;
+
+interface CommitListItem {
+  sha: string;
+  commit: { message: string; author: { name: string; date: string } };
+}
+
+function commitCache(): KVStore | null {
+  try {
+    return getContextKVStore();
+  } catch {
+    // silent-swallow-ok: no KV in this context — details are fetched every time.
+    return null;
+  }
+}
+
+/** The files a commit touched (cache first), or null when GitHub did not say. */
+async function commitFiles(
+  t: GithubTarget,
+  sha: string,
+  kv: KVStore | null
+): Promise<string[] | null> {
+  const key = `${COMMIT_CACHE_PREFIX}${sha}`;
+  if (kv) {
+    const cached = await kv.get(key).catch(() => null);
+    if (cached) {
+      try {
+        const v = JSON.parse(cached) as { files?: unknown };
+        if (Array.isArray(v.files) && v.files.every((f) => typeof f === "string")) {
+          return v.files as string[];
+        }
+      } catch {
+        // silent-swallow-ok: an unreadable cache entry is refetched below.
+      }
+    }
+  }
+  const res = await fetchWithTimeout(
+    `${GITHUB_API}/repos/${t.repo}/commits/${sha}`,
+    { headers: headers(t.pat) },
+    FETCH_TIMEOUT
+  );
+  if (!res.ok) return null;
+  const detail = (await res.json()) as { files?: Array<{ filename?: unknown }> };
+  const files = (detail.files ?? [])
+    .map((f) => f.filename)
+    .filter((f): f is string => typeof f === "string");
+  if (kv) {
+    await kv.set(key, JSON.stringify({ files }), COMMIT_CACHE_TTL_SECONDS).catch(() => undefined);
+  }
+  return files;
+}
+
 export async function vaultRecentCommits(
   limit: number,
   folder?: string,
@@ -547,64 +649,61 @@ export async function vaultRecentCommits(
   const { pat, repo } = t;
 
   // Use commits API with path filter — returns commits that touch files in folder
-  let url = `${GITHUB_API}/repos/${repo}/commits?per_page=100`;
+  let base = `${GITHUB_API}/repos/${repo}/commits?per_page=${COMMITS_PER_PAGE}`;
   const scope = toRepoPath(t, (folder ?? "").replace(/\/$/, ""));
   if (scope) {
-    url += `&path=${encodeURIComponent(scope)}`;
+    base += `&path=${encodeURIComponent(scope)}`;
   }
   if (since) {
     // Ensure ISO format for GitHub API
     const sinceDate = since.includes("T") ? since : `${since}T00:00:00Z`;
-    url += `&since=${encodeURIComponent(sinceDate)}`;
+    base += `&since=${encodeURIComponent(sinceDate)}`;
   }
 
-  const res = await fetchWithTimeout(url, { headers: headers(pat) }, 15_000);
-  if (!res.ok) throw new Error(`GitHub Commits error: ${res.status}`);
-
-  const commits = (await res.json()) as Array<{
-    sha: string;
-    commit: {
-      message: string;
-      author: { name: string; date: string };
-    };
-    files?: Array<{ filename: string; status: string }>;
-  }>;
-
+  // FIX-06: walk up to RECENT_MAX_COMMITS commits (pages of 100) or
+  // RECENT_TIME_BUDGET_MS, so notes changed before a run of commits on the
+  // same file are still found; each commit's file list comes from the cache.
+  const deadline = Date.now() + RECENT_TIME_BUDGET_MS;
+  const kv = commitCache();
   // Deduplicate by file path — we want unique recently modified files
   const seen = new Set<string>();
   const results: RecentNote[] = [];
+  let walked = 0;
 
-  for (const commit of commits) {
-    if (results.length >= limit) break;
+  for (let page = 1; walked < RECENT_MAX_COMMITS && results.length < limit; page++) {
+    const url = page === 1 ? base : `${base}&page=${page}`;
+    const res = await fetchWithTimeout(url, { headers: headers(pat) }, 15_000);
+    if (!res.ok) {
+      if (page === 1) throw new Error(`GitHub Commits error: ${res.status}`);
+      break;
+    }
+    const commits = ((await res.json()) as CommitListItem[]).slice(0, RECENT_MAX_COMMITS - walked);
+    walked += commits.length;
 
-    // Fetch commit details to get file list
-    const detailRes = await fetchWithTimeout(
-      `${GITHUB_API}/repos/${repo}/commits/${commit.sha}`,
-      { headers: headers(pat) },
-      FETCH_TIMEOUT
-    );
-    if (!detailRes.ok) continue;
+    for (let i = 0; i < commits.length && results.length < limit; i += DETAIL_CONCURRENCY) {
+      if (Date.now() > deadline) return results;
+      const chunk = commits.slice(i, i + DETAIL_CONCURRENCY);
+      const files = await Promise.all(chunk.map((c) => commitFiles(t, c.sha, kv)));
+      chunk.forEach((commit, j) => {
+        for (const file of files[j] ?? []) {
+          if (results.length >= limit) break;
+          const filename = fromRepoPath(t, file);
+          if (filename === null) continue;
+          if (!filename.endsWith(".md")) continue;
+          if (folder && !filename.startsWith(folder.replace(/\/$/, "") + "/")) continue;
+          if (seen.has(filename)) continue;
 
-    const detail = (await detailRes.json()) as {
-      files?: Array<{ filename: string; status: string }>;
-    };
-
-    for (const file of detail.files || []) {
-      if (results.length >= limit) break;
-      const filename = fromRepoPath(t, file.filename);
-      if (filename === null) continue;
-      if (!filename.endsWith(".md")) continue;
-      if (folder && !filename.startsWith(folder.replace(/\/$/, "") + "/")) continue;
-      if (seen.has(filename)) continue;
-
-      seen.add(filename);
-      results.push({
-        path: filename,
-        message: commit.commit.message.split("\n")[0] ?? "",
-        date: commit.commit.author.date,
-        author: commit.commit.author.name,
+          seen.add(filename);
+          results.push({
+            path: filename,
+            message: commit.commit.message.split("\n")[0] ?? "",
+            date: commit.commit.author.date,
+            author: commit.commit.author.name,
+          });
+        }
       });
     }
+    if (commits.length < COMMITS_PER_PAGE || Date.now() > deadline) break;
   }
 
   return results;

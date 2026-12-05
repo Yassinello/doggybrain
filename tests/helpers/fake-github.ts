@@ -60,6 +60,8 @@ export class FakeGitHub {
   compareFileCap = 300;
   /** Logical clock of commit dates (advance it to date a commit). */
   clock = Date.parse("2026-11-01T00:00:00Z");
+  /** Like GitHub: the Contents API returns no content (`encoding: "none"`) above 1 MB. */
+  contentsInlineCap = 1024 * 1024;
 
   addRepo(fullName: string, meta: Partial<FakeRepo["meta"]> = {}): void {
     this.repos.set(fullName, {
@@ -193,7 +195,8 @@ export class FakeGitHub {
     method: string,
     path: string,
     url: URL,
-    body: Record<string, unknown> | undefined
+    body: Record<string, unknown> | undefined,
+    accept: string | null = null
   ): Response {
     const refName = url.searchParams.get("ref") ?? repo.meta.default_branch;
     const sha = repo.commits.has(refName) ? refName : repo.refs.get(`heads/${refName}`);
@@ -203,14 +206,21 @@ export class FakeGitHub {
     if (method === "GET") {
       if (!entry) return json({ message: "Not Found" }, 404);
       const blob = repo.blobs.get(entry.sha)!;
+      if (accept === "application/vnd.github.raw") {
+        return new Response(new Uint8Array(blob), {
+          status: 200,
+          headers: { "Content-Type": "application/octet-stream" },
+        });
+      }
+      const inline = blob.length <= this.contentsInlineCap;
       return json({
         path,
         name: path.split("/").pop(),
         sha: entry.sha,
         size: blob.length,
         type: "file",
-        encoding: "base64",
-        content: blob.toString("base64"),
+        encoding: inline ? "base64" : "none",
+        content: inline ? blob.toString("base64") : "",
       });
     }
     if (method === "PUT") {
@@ -246,10 +256,16 @@ export class FakeGitHub {
       const injected = await this.onRequest(call);
       if (injected) return injected;
     }
-    return this.route(method, url, body);
+    const accept = new Headers(init?.headers).get("accept");
+    return this.route(method, url, body, accept);
   };
 
-  private route(method: string, url: URL, body: Record<string, unknown> | undefined): Response {
+  private route(
+    method: string,
+    url: URL,
+    body: Record<string, unknown> | undefined,
+    accept: string | null = null
+  ): Response {
     if (method === "GET" && url.pathname === "/user/repos") {
       return json(
         [...this.repos.entries()].map(([full_name, r]) => ({
@@ -295,7 +311,7 @@ export class FakeGitHub {
       });
     }
     if ((mm = rest.match(/^\/contents\/(.+)$/))) {
-      return this.contents(repo, method, decodeURIComponent(mm[1]!), url, body);
+      return this.contents(repo, method, decodeURIComponent(mm[1]!), url, body, accept);
     }
     if (method === "GET" && rest === "/search/code") {
       // A repository GitHub code search does not answer for (the owner's case).
@@ -345,6 +361,29 @@ export class FakeGitHub {
           };
         })
       );
+    }
+    if (method === "GET" && (mm = rest.match(/^\/commits\/(\w+)$/))) {
+      // One commit with the files it changed (compared with its first parent).
+      const sha = mm[1]!;
+      const c = repo.commits.get(sha);
+      if (!c) return json({ message: "Not Found" }, 404);
+      const now = repo.trees.get(c.tree)!;
+      const before = c.parents[0] ? repo.trees.get(repo.commits.get(c.parents[0])!.tree)! : null;
+      const files: { filename: string; status: string }[] = [];
+      for (const p of new Set([...now.keys(), ...(before?.keys() ?? [])])) {
+        const a = before?.get(p)?.sha;
+        const b = now.get(p)?.sha;
+        if (a === b) continue;
+        files.push({ filename: p, status: !a ? "added" : !b ? "removed" : "modified" });
+      }
+      return json({
+        sha,
+        commit: {
+          message: c.message,
+          ...(c.date ? { author: { name: "Owner", date: c.date } } : {}),
+        },
+        files,
+      });
     }
     if (method === "GET" && rest === "/releases/latest") {
       if (!repo.latestRelease) return json({ message: "Not Found" }, 404);

@@ -116,6 +116,49 @@ export class VaultConflictError extends McpToolError {
   }
 }
 
+/**
+ * FIX-02 (vault spec, lot 0): a vault file that cannot be read as a text
+ * note — binary content (a PDF, an image, an archive) or larger than the
+ * reading limit. Raised instead of returning an empty or corrupted text.
+ */
+export class VaultUnreadableFileError extends McpToolError {
+  readonly reason: "binary" | "too-large";
+  readonly kind: string;
+  readonly size: number;
+  constructor(
+    path: string,
+    opts: { reason: "binary" | "too-large"; kind: string; size: number; limit?: string }
+  ) {
+    const size = formatFileSize(opts.size);
+    const message =
+      opts.reason === "binary"
+        ? `Not a text note: "${path}" is a ${opts.kind} (${size}).`
+        : `Too large to read as a note: "${path}" (${opts.kind}, ${size}; notes are read up to ${opts.limit ?? "10 MB"}).`;
+    super({
+      code: ErrorCode.INVALID_INPUT,
+      toolName: "vault",
+      message,
+      userMessage: message,
+      retryable: false,
+      recovery:
+        opts.reason === "binary"
+          ? "This file is not a Markdown note: vault_list shows it, but its content can only be opened outside the vault tools (GitHub, Google Drive, Obsidian)."
+          : "Open it outside the vault tools (GitHub, Google Drive, Obsidian), or split it into smaller notes.",
+    });
+    this.name = "VaultUnreadableFileError";
+    this.reason = opts.reason;
+    this.kind = opts.kind;
+    this.size = opts.size;
+  }
+}
+
+/** "812 bytes", "48 KB", "2.3 MB". */
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 // ── Slack ────────────────────────────────────────────────────────────
 
 export class SlackRateLimitError extends McpToolError {
