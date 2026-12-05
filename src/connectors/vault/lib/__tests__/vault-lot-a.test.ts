@@ -694,6 +694,7 @@ describe("Lot A — what the server remembers is per client, bounded, tenant-sco
       "vault:seen:dev_x:abc",
       "vault:lastwriter:abc",
       "vault:prev:abc",
+      "vault:batchretry:key-x:abc",
       "tenant:acme:vault:seen:dev_x:abc",
     ]) {
       expect(isEphemeralKey(k), k).toBe(true);

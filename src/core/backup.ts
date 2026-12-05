@@ -169,6 +169,8 @@ export const EPHEMERAL_KEY_PREFIXES: readonly string[] = [
   "vault:seen:",
   "vault:lastwriter:",
   "vault:prev:",
+  // Lot B: a Google Drive batch that stopped partway (1 hour).
+  "vault:batchretry:",
 ];
 
 /**

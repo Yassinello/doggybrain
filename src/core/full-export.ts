@@ -71,6 +71,7 @@ const EXCLUDED_PREFIXES = [
   "vault:seen:",
   "vault:lastwriter:",
   "vault:prev:",
+  "vault:batchretry:",
   "skill:",
   "approvals:",
   "approval:",

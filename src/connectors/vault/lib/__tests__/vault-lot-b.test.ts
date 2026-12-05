@@ -33,6 +33,7 @@ const h = vi.hoisted(() => ({
   audit: [] as Array<Record<string, unknown>>,
   budgetUsed: 0,
   consumed: 0,
+  released: 0,
 }));
 
 vi.mock("@/core/request-context", async (orig) => ({
@@ -69,6 +70,24 @@ vi.mock("@/core/budgets", async (orig) => {
             limit: input.limit,
           }
         : { ok: true as const, used: h.budgetUsed, limit: input.limit };
+    },
+    // As the real one: all at once or none.
+    consumeBudgetMany: async (input: { limit: number; count: number }) => {
+      if (h.budgetUsed + input.count > input.limit) {
+        return {
+          ok: false as const,
+          reason: "exhausted" as const,
+          used: h.budgetUsed,
+          limit: input.limit,
+        };
+      }
+      h.consumed += input.count;
+      h.budgetUsed += input.count;
+      return { ok: true as const, used: h.budgetUsed, limit: input.limit };
+    },
+    releaseBudget: async (input: { count: number }) => {
+      h.released += input.count;
+      h.budgetUsed = Math.max(0, h.budgetUsed - input.count);
     },
     readBudgetUsage: async () => ({
       outbound: 0,
@@ -200,6 +219,7 @@ beforeEach(() => {
   h.audit = [];
   h.budgetUsed = 0;
   h.consumed = 0;
+  h.released = 0;
   vaultKv = makeMemoryKV() as unknown as KVStore;
   gh = new FakeGitHub();
   gh.addRepo(REPO, { private: true });
@@ -975,5 +995,271 @@ describe("BAT-04 — one readable approval for the batch", () => {
     expect(asked).toContain('> 1. write "Notes/a.md" (46 B)');
     expect(asked).toContain("operations: ");
     expect(asked).not.toContain("arguments:");
+  });
+});
+
+// ── Security review of lot B: regressions ─────────────────────────────
+
+describe("review 1 — a folder (or a path under a note) never receives a note", () => {
+  beforeEach(() => {
+    use("github");
+    gh.edit(REPO, {
+      "Zone/a.md": "a",
+      "Zone/Sub/one.md": "one",
+      "Zone/Sub/two.md": "two",
+      "Proj/old.md/inner.md": "inside a folder named like a note",
+    });
+  });
+
+  const subtreeIntact = async () => {
+    expect(await content("Zone/Sub/one.md")).toBe("one");
+    expect(await content("Zone/Sub/two.md")).toBe("two");
+  };
+
+  it("vault_move onto a folder: refused, the folder and the source intact, no commit", async () => {
+    await as(A, () => handleVaultRead({ path: "Zone/a.md" }));
+    const before = head();
+    await expect(
+      as(A, () => handleVaultMove({ from: "Zone/a.md", to: "Zone/Sub" }))
+    ).rejects.toThrow(/is a folder/);
+    // Even with overwrite (the destination is read first).
+    await expect(
+      as(A, () => handleVaultMove({ from: "Zone/a.md", to: "Zone/Sub", overwrite: true }))
+    ).rejects.toThrow(/is a folder/);
+    expect(head()).toBe(before);
+    await subtreeIntact();
+    expect(await content("Zone/a.md")).toBe("a");
+  });
+
+  it("vault_batch_write: a move onto a folder, a write at a folder, a note under a note — refused, op named", async () => {
+    await as(A, () => handleVaultRead({ path: "Zone/a.md" }));
+    const before = head();
+    const move = out(
+      await batch(A, [
+        { op: "write", path: "Notes/ok.md", content: "fine" },
+        { op: "move", from: "Zone/a.md", to: "Zone/Sub" },
+      ])
+    );
+    expect(move).toMatchObject({ success: false, error: "refused", op_index: 1 });
+    expect(String(move.message)).toMatch(/is a folder/);
+    const write = out(await batch(A, [{ op: "write", path: "Proj/old.md", content: "x" }]));
+    expect(write).toMatchObject({ success: false, error: "refused", op_index: 0 });
+    const under = out(await batch(A, [{ op: "write", path: "Zone/a.md/child.md", content: "x" }]));
+    expect(under).toMatchObject({ success: false, error: "refused", op_index: 0 });
+    expect(String(under.message)).toMatch(/under a note/);
+    // Within one batch: a note and a note under it.
+    const both = out(
+      await batch(A, [
+        { op: "write", path: "New/x.md", content: "x" },
+        { op: "write", path: "New/x.md/y.md", content: "y" },
+      ])
+    );
+    expect(both).toMatchObject({ success: false, error: "refused", op_index: 1 });
+    expect(head()).toBe(before);
+    await subtreeIntact();
+    expect(await content("Proj/old.md/inner.md")).toBe("inside a folder named like a note");
+    expect(await content("Notes/ok.md")).toBeNull();
+  });
+
+  it("without a client guard, the storage itself refuses (the GitHub tree check)", async () => {
+    const before = head();
+    await expect(raw.move("Zone/a.md", "Zone/Sub")).rejects.toMatchObject({
+      name: "VaultPathKindError",
+      reason: "folder",
+    });
+    await expect(
+      raw.batch!([{ op: "write", path: "Zone/Sub", content: "flat" }])
+    ).rejects.toMatchObject({ name: "VaultPathKindError", reason: "folder", index: 0 });
+    // The handler, with no token (no guard): refused with the operation named.
+    const r = out(
+      await handleVaultBatchWrite({
+        ops: [
+          { op: "write", path: "Notes/ok.md", content: "fine" },
+          { op: "move", from: "Zone/a.md", to: "Zone/Sub" },
+        ],
+      })
+    );
+    expect(r).toMatchObject({ success: false, error: "refused", op_index: 1 });
+    expect(head()).toBe(before);
+    await subtreeIntact();
+  });
+
+  it("vault_read of a folder is refused (never a note without a version)", async () => {
+    await expect(raw.read("Zone/Sub")).rejects.toMatchObject({
+      name: "VaultPathKindError",
+      reason: "folder",
+    });
+  });
+
+  it("KV and Drive keep a folder and a note of the same name side by side (nothing replaced)", async () => {
+    for (const kind of ["kv", "drive"] as const) {
+      use(kind);
+      await seed("Zone/a.md", "a");
+      await seed("Zone/Sub/one.md", "one");
+      await as(A, () => handleVaultRead({ path: "Zone/a.md" }));
+      await as(A, () => handleVaultMove({ from: "Zone/a.md", to: "Zone/Sub" }));
+      expect(await content("Zone/Sub/one.md")).toBe("one");
+      expect(await content("Zone/Sub")).toBe("a");
+    }
+  });
+});
+
+describe("review 2 — a symbolic link is never written through, moved or deleted", () => {
+  beforeEach(() => {
+    use("github");
+    gh.edit(REPO, { "Private/secret.md": "secret" });
+    gh.edit(REPO, { "Notes/link.md": "Private/secret.md" }, "link", {
+      "Notes/link.md": "120000",
+    });
+    gh.edit(REPO, { "Notes/tool.md": "#!/bin/sh" }, "exec", { "Notes/tool.md": "100755" });
+  });
+
+  it("a read of the link is refused (never the file it points to)", async () => {
+    await expect(raw.read("Notes/link.md")).rejects.toMatchObject({
+      name: "VaultPathKindError",
+      reason: "not_a_note",
+    });
+    const r = await as(A, () => handleVaultRead({ path: "Notes/link.md" })).catch((e: Error) => e);
+    expect(JSON.stringify(r)).not.toContain("secret");
+  });
+
+  it("a write at the link replaces it with a regular file (100644): the target is untouched", async () => {
+    await raw.batch!([{ op: "write", path: "Notes/link.md", content: "plain" }]);
+    expect(gh.modeOf(REPO, "Notes/link.md")).toBe("100644");
+    expect(await content("Notes/link.md")).toBe("plain");
+    expect(await content("Private/secret.md")).toBe("secret");
+    // An executable file stays executable.
+    await raw.batch!([{ op: "write", path: "Notes/tool.md", content: "#!/bin/sh\necho" }]);
+    expect(gh.modeOf(REPO, "Notes/tool.md")).toBe("100755");
+  });
+
+  it("a move or a delete of the link is refused; nothing written", async () => {
+    const before = head();
+    await expect(raw.move("Notes/link.md", "Notes/moved.md")).rejects.toMatchObject({
+      name: "VaultPathKindError",
+      reason: "not_a_note",
+    });
+    await expect(raw.batch!([{ op: "delete", path: "Notes/link.md" }])).rejects.toMatchObject({
+      name: "VaultPathKindError",
+    });
+    const r = out(await batch(A, [{ op: "move", from: "Notes/link.md", to: "Notes/m.md" }]));
+    expect(r).toMatchObject({ success: false, error: "refused", op_index: 0 });
+    expect(head()).toBe(before);
+    expect(gh.modeOf(REPO, "Notes/link.md")).toBe("120000");
+  });
+});
+
+describe("review 3 — Google Drive: a replay only after a batch stopped partway", () => {
+  beforeEach(() => use("drive"));
+
+  it("the same batch sent again after a success: the append applies again, a missing note is not_found", async () => {
+    await seed("Notes/old.md", "old");
+    await as(A, () => handleVaultRead({ path: "Notes/old.md" }));
+    const ops: Op[] = [
+      { op: "append", path: "Notes/log.md", content: "entry", create_if_missing: true },
+      { op: "delete", path: "Notes/old.md" },
+    ];
+    expect(out(await batch(A, ops))).toMatchObject({ success: true });
+    const again = out(await batch(A, ops));
+    expect(again).toMatchObject({ success: false, error: "refused", op_index: 1 });
+    expect(String(again.message)).toMatch(/not found|does not exist/i);
+    // Only the append: applied again (a new entry), never taken for a replay.
+    const once = out(await batch(A, [ops[0]!]));
+    expect(once).toMatchObject({ success: true });
+    expect((once.results as Array<Record<string, unknown>>)[0]!.already).toBeUndefined();
+    expect((await content("Notes/log.md"))!.match(/entry/g)).toHaveLength(2);
+  });
+});
+
+describe("review 4 — KV rollback and the budget of a batch", () => {
+  it("a note changed by another writer after the batch wrote it is not put back; the error names it", async () => {
+    use("kv");
+    await seed("Notes/a.md", "a0");
+    await as(A, () => handleVaultRead({ path: "Notes/a.md" }));
+    const real = vaultKv;
+    vaultKv = new Proxy(real, {
+      get(t, p) {
+        const f = (t as unknown as Record<string | symbol, unknown>)[p];
+        if (typeof f !== "function") return f;
+        return async (...args: unknown[]) => {
+          if (
+            ["set", "setIfNotExists", "compareAndSet"].includes(String(p)) &&
+            args[0] === "vault:note:Notes/z.md"
+          ) {
+            // Meanwhile, another writer changes a note the batch already wrote.
+            await real.set(
+              "vault:note:Notes/a.md",
+              JSON.stringify({ content: "theirs", mtime: new Date().toISOString(), size: 6 })
+            );
+            throw new Error("KV down");
+          }
+          return (f as (...a: unknown[]) => unknown).apply(t, args);
+        };
+      },
+    });
+    use("kv");
+    const r = out(
+      await batch(A, [
+        { op: "write", path: "Notes/a.md", content: "mine" },
+        { op: "write", path: "Notes/b.md", content: "b" },
+        { op: "write", path: "Notes/z.md", content: "z" },
+      ])
+    );
+    expect(r).toMatchObject({ success: false, error: "failed", not_restored: ["Notes/a.md"] });
+    expect(String(r.message)).toMatch(/KV down/);
+    expect(await content("Notes/a.md")).toBe("theirs");
+    expect(await content("Notes/b.md")).toBeNull();
+  });
+
+  it("Asks first: the writes counted for a batch the storage refused are given back", async () => {
+    use("github");
+    await seed("Captain/state.md", "s0");
+    await as(COS, () => handleVaultRead({ path: "Captain/state.md" }));
+    // The commit fails (GitHub down after the checks): nothing written, nothing spent.
+    const real = gh.fetch;
+    let failed = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!failed && String(input).endsWith("/git/trees") && init?.method === "POST") {
+        failed = true;
+        return new Response("boom", { status: 500 });
+      }
+      return real(input as string, init);
+    });
+    const r = out(
+      await batch(COS, [
+        { op: "write", path: "Captain/a.md", content: "a" },
+        { op: "write", path: "Captain/state.md", content: "s1" },
+      ])
+    );
+    expect(r).toMatchObject({ success: false, error: "failed" });
+    expect(h.consumed).toBe(2);
+    expect(h.released).toBe(2);
+    expect(h.budgetUsed).toBe(0);
+  });
+});
+
+describe("review 5 — the approval shows the notes as saved and the conditions set", () => {
+  it(".md added, sha and overwrite shown", () => {
+    const d = describeVaultBatch({
+      ops: [
+        {
+          op: "write",
+          path: "Notes/a",
+          content: "x",
+          sha: "0123456789abcdef0123",
+          overwrite: true,
+        },
+        { op: "append", path: "Log/day", content: "y" },
+        { op: "delete", path: "Notes/c.md", overwrite: true },
+        { op: "delete", path: "Notes/d.md", sha: "feedbeef" },
+      ],
+    });
+    const lines = d.text.split("\n");
+    expect(lines[1]).toBe(
+      '1. write "Notes/a.md" (1 B, only at version "0123456789ab", replaces it even if unread)'
+    );
+    expect(lines).toContain('2. append to "Log/day.md" (1 B)');
+    expect(lines).toContain('3. delete "Notes/c.md" (even if unread)');
+    expect(lines).toContain('4. delete "Notes/d.md" (only at version "feedbeef")');
   });
 });

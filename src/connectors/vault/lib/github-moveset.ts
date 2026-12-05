@@ -34,6 +34,7 @@ import {
   destinationExistsError,
   versionOf,
   VaultBatchConflictError,
+  VaultPathKindError,
   type CommitAuthor,
   type VaultBatchOp,
 } from "./backend";
@@ -111,12 +112,12 @@ function must<T>(r: { ok: true; data: T } | { ok: false; status: number; text: s
   return r.data;
 }
 
-/** Every blob of a commit's tree, by repository path. */
+/** Every blob of a commit's tree, by repository path, and the type of every entry. */
 async function treeOf(
   repo: string,
   pat: string,
   commit: string
-): Promise<{ tree: string; files: Map<string, TreeEntry> }> {
+): Promise<{ tree: string; files: Map<string, TreeEntry>; kinds: Map<string, string> }> {
   const c = must(
     await call<{ tree: { sha: string } }>(
       "GET",
@@ -133,8 +134,12 @@ async function treeOf(
   );
   if (t.truncated) throw new RepositoryTooLargeError();
   const files = new Map<string, TreeEntry>();
-  for (const e of t.tree) if (e.type === "blob") files.set(e.path, e);
-  return { tree: c.tree.sha, files };
+  const kinds = new Map<string, string>();
+  for (const e of t.tree) {
+    kinds.set(e.path, e.type);
+    if (e.type === "blob") files.set(e.path, e);
+  }
+  return { tree: c.tree.sha, files, kinds };
 }
 
 async function headOf(repo: string, branch: string, pat: string): Promise<string> {
@@ -179,7 +184,7 @@ export class RepositoryTooLargeError extends Error {
  * (3 attempts in all); otherwise `onHeadMoved` gets the paths that changed.
  */
 async function commitOnHead<T>(opts: {
-  plan: (files: Map<string, TreeEntry>) => Plan<T>;
+  plan: (files: Map<string, TreeEntry>, kinds: Map<string, string>) => Plan<T>;
   touched: readonly string[];
   message: string;
   author?: CommitAuthor | undefined;
@@ -189,7 +194,7 @@ async function commitOnHead<T>(opts: {
   let head = await headOf(repo, branch, pat);
   let base = await treeOf(repo, pat, head);
   for (let attempt = 1; ; attempt++) {
-    const planned = opts.plan(base.files);
+    const planned = opts.plan(base.files, base.kinds);
     if ("done" in planned) return { commit: null, value: planned.done };
     const tree = must(
       await call<{ sha: string }>("POST", `${GITHUB_API}/repos/${repo}/git/trees`, pat, {
@@ -315,6 +320,39 @@ export interface ChangeSetResult {
 }
 
 const DEFAULT_MODE = "100644";
+const EXECUTABLE_MODE = "100755";
+
+/** A regular file (not a symbolic link 120000, not a submodule 160000). */
+function isPlainFile(mode: string): boolean {
+  return mode === DEFAULT_MODE || mode === EXECUTABLE_MODE;
+}
+
+/**
+ * Security review (lot B): what stops a path from receiving a note. A
+ * folder there (a blob in `base_tree` would replace the whole subtree), a
+ * note or link among its parents, or a submodule; `added`: the paths the
+ * same change set creates (checked the same way). Null: a note can go there.
+ */
+export function pathKindProblem(
+  files: ReadonlyMap<string, unknown>,
+  kinds: ReadonlyMap<string, string>,
+  repoPath: string,
+  added: ReadonlySet<string> = new Set()
+): "folder" | "under_note" | "not_a_note" | null {
+  const kind = kinds.get(repoPath);
+  if (kind === "tree") return "folder";
+  if (kind !== undefined && kind !== "blob") return "not_a_note";
+  const prefix = `${repoPath}/`;
+  for (const p of files.keys()) if (p.startsWith(prefix)) return "folder";
+  for (const p of added) if (p.startsWith(prefix)) return "folder";
+  const parts = repoPath.split("/");
+  for (let n = 1; n < parts.length; n++) {
+    const parent = parts.slice(0, n).join("/");
+    const k = kinds.get(parent);
+    if ((k !== undefined && k !== "tree") || added.has(parent)) return "under_note";
+  }
+  return null;
+}
 
 /**
  * BAT-02 — apply `items` in ONE commit, fast-forward only (LAY-09's engine):
@@ -350,12 +388,24 @@ export async function commitChangeSet(
     message,
     author,
     touched: [...vaultPathOf.keys()],
-    plan: (files) => {
+    plan: (files, kinds) => {
       const conflicts: string[] = [];
       const entries: TreeItem[] = [];
       const out: ChangeSetResult["items"] = [];
-      for (const it of items) {
+      // Paths this set puts a note at (a folder or note there is refused).
+      const added = new Set<string>();
+      const receive = (path: string, index: number) => {
+        const problem = pathKindProblem(files, kinds, rp(path), added);
+        if (problem) throw new VaultPathKindError(path, problem, index);
+        added.add(rp(path));
+      };
+      /** A move or delete only takes a regular file (never a link or a submodule). */
+      const plainSource = (path: string, entry: TreeEntry, index: number) => {
+        if (!isPlainFile(entry.mode)) throw new VaultPathKindError(path, "not_a_note", index);
+      };
+      for (const [index, it] of items.entries()) {
         if (it.op === "write") {
+          receive(it.path, index);
           const cur = files.get(rp(it.path));
           if (it.createOnly && cur) conflicts.push(it.path);
           else if (it.expectedVersion !== undefined && cur?.sha !== it.expectedVersion) {
@@ -363,7 +413,8 @@ export async function commitChangeSet(
           }
           entries.push({
             path: rp(it.path),
-            mode: cur?.mode ?? DEFAULT_MODE,
+            // Always a regular file: a link written into is replaced, never retargeted.
+            mode: cur?.mode === EXECUTABLE_MODE ? EXECUTABLE_MODE : DEFAULT_MODE,
             type: "blob",
             content: it.content,
           });
@@ -371,6 +422,7 @@ export async function commitChangeSet(
         } else if (it.op === "delete") {
           const cur = files.get(rp(it.path));
           if (!cur) throw new VaultNotFoundError(it.path);
+          plainSource(it.path, cur, index);
           if (it.expectedVersion !== undefined && cur.sha !== it.expectedVersion) {
             conflicts.push(it.path);
           }
@@ -379,6 +431,8 @@ export async function commitChangeSet(
         } else {
           const src = files.get(rp(it.from));
           if (!src) throw new VaultNotFoundError(it.from);
+          plainSource(it.from, src, index);
+          receive(it.to, index);
           if (it.expectedVersion !== undefined && src.sha !== it.expectedVersion) {
             conflicts.push(it.from);
           }

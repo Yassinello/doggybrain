@@ -67,6 +67,7 @@ import {
   computeStats,
   destinationExistsError,
   VaultBatchConflictError,
+  VaultBatchRollbackError,
   type DatedVaultBackend,
   type MoveOptions,
   type SearchResult,
@@ -276,6 +277,40 @@ function sortedEntries(index: VaultIndex, folder: string): Array<[string, IndexE
  * the same millisecond still have a defined order for vault_recent.
  */
 let lastMtimeMs = 0;
+/**
+ * Lot B (security review): put back one key a failed batch changed, only
+ * while it still holds what the batch left there (`written`; null: the
+ * batch removed it). False: another writer changed it since — kept.
+ */
+async function restoreKey(
+  kv: KVStore,
+  u: { key: string; raw: string | null; written: string | null }
+): Promise<boolean> {
+  if (u.written === null) {
+    // Removed by the batch: back only if no note was put there since.
+    if (u.raw === null) return true;
+    if (kv.setIfNotExists) {
+      if ((await kv.setIfNotExists(u.key, u.raw)).ok) return true;
+      // A removal stopped at its tombstone.
+      return kv.compareAndSet ? kv.compareAndSet(u.key, TOMBSTONE, u.raw) : false;
+    }
+    const now = await kv.get(u.key);
+    if (now !== null && now !== TOMBSTONE) return false;
+    await kv.set(u.key, u.raw);
+    return true;
+  }
+  if (kv.compareAndSet) {
+    if (u.raw !== null) return kv.compareAndSet(u.key, u.written, u.raw);
+    if (!(await kv.compareAndSet(u.key, u.written, TOMBSTONE))) return false;
+    await kv.delete(u.key);
+    return true;
+  }
+  if ((await kv.get(u.key)) !== u.written) return false;
+  if (u.raw === null) await kv.delete(u.key);
+  else await kv.set(u.key, u.raw);
+  return true;
+}
+
 function nextMtime(): string {
   lastMtimeMs = Math.max(Date.now(), lastMtimeMs + 1);
   return new Date(lastMtimeMs).toISOString();
@@ -791,13 +826,20 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
         }
 
         // 2. Apply, keeping what each key held.
-        const undo: Array<{ key: string; raw: string | null }> = [];
+        // What each key held before (`raw`) and what the batch left there (`written`, null: removed).
+        const undo: Array<{
+          path: string;
+          key: string;
+          raw: string | null;
+          written: string | null;
+        }> = [];
         const entries = new Map<string, IndexEntry | null>();
         const results: VaultBatchOpResult[] = [];
         const put = async (path: string, note: StoredNote, expectedRaw: string | null) => {
           const before = raws.get(path) ?? null;
+          const written = JSON.stringify(note);
           try {
-            await storeNote(kv, path, JSON.stringify(note), {
+            await storeNote(kv, path, written, {
               createOnly: before === null && Boolean(kv.setIfNotExists),
               expected: expectedRaw,
             });
@@ -806,7 +848,7 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
             if (err instanceof VaultConflictError) throw new VaultBatchConflictError([path]);
             throw err;
           }
-          undo.push({ key: noteKey(path), raw: before });
+          undo.push({ path, key: noteKey(path), raw: before, written });
           entries.set(path, entryFor(path, note));
         };
         const remove = async (path: string, compare: boolean) => {
@@ -817,7 +859,7 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
               throw new VaultBatchConflictError([path]);
             }
           }
-          undo.push({ key: noteKey(path), raw: before });
+          undo.push({ path, key: noteKey(path), raw: before, written: null });
           await kv.delete(noteKey(path));
           entries.set(path, null);
         };
@@ -864,16 +906,20 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
             }
           }
         } catch (err) {
-          // Put back what was applied, newest first (best effort: "all or nothing at best").
+          // Put back what was applied, newest first — only where the key still
+          // holds what the batch left (compare-and-set): a change another
+          // writer made since is kept, and named in the error.
+          const notRestored: string[] = [];
           for (const u of undo.reverse()) {
+            let restored = false;
             try {
-              if (u.raw === null) await kv.delete(u.key);
-              else await kv.set(u.key, u.raw);
+              restored = await restoreKey(kv, u);
             } catch {
-              // silent-swallow-ok: the index heals from the note keys; the
-              // original error is what the caller needs.
+              // silent-swallow-ok: reported below as not restored; the index heals from the note keys.
             }
+            if (!restored) notRestored.push(u.path);
           }
+          if (notRestored.length) throw new VaultBatchRollbackError(notRestored.reverse(), err);
           throw err;
         }
         // A deleted note keeps no earlier version (lot A, vault:prev).

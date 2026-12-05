@@ -121,6 +121,96 @@ export async function consumeBudget(input: ConsumeBudgetInput): Promise<BudgetOu
   return { ok: true, used, limit };
 }
 
+/** Attempts of a compare-and-set on a counter changed meanwhile. */
+const CAS_ATTEMPTS = 8;
+
+/**
+ * Lot B (security review) — count `count` uses at once, or none: the room
+ * is checked and taken in one compare-and-set on the counter, so two
+ * batches at the same time never both pass a check and then overspend
+ * (a refused batch costs nothing). Without compare-and-set on the store,
+ * the uses are counted one by one and given back if one is refused.
+ */
+export async function consumeBudgetMany(
+  input: ConsumeBudgetInput & { count: number }
+): Promise<BudgetOutcome> {
+  const { deviceId, kind, limit, count } = input;
+  if (count <= 0) return { ok: true, used: 0, limit };
+  if (limit <= 0) return { ok: false, reason: "exhausted", used: 0, limit };
+  const key = budgetKey(deviceId, kind, input.now);
+  let kv: KVStore;
+  try {
+    kv = input.kv ?? getKVStore();
+  } catch {
+    // silent-swallow-ok: fail closed — the caller refuses the action.
+    return { ok: false, reason: "unavailable" };
+  }
+  if (typeof kv.compareAndSet !== "function" || typeof kv.setIfNotExists !== "function") {
+    let spent = 0;
+    for (; spent < count; spent++) {
+      const one = await consumeBudget({ ...input, kv });
+      if (!one.ok) {
+        // The refused use was counted too (the counter went over the ceiling).
+        const counted = spent + (one.reason === "exhausted" ? 1 : 0);
+        await releaseBudget({ deviceId, kind, count: counted, kv, now: input.now });
+        return one.reason === "exhausted" ? { ...one, used: one.used - spent } : one;
+      }
+    }
+    return { ok: true, used: count, limit };
+  }
+  try {
+    for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
+      const raw = await kv.get(key);
+      const current = raw === null ? 0 : Number(raw);
+      if (!Number.isSafeInteger(current) || current < 0) {
+        return { ok: false, reason: "unavailable" };
+      }
+      if (current + count > limit) return { ok: false, reason: "exhausted", used: current, limit };
+      const next = String(current + count);
+      const taken =
+        raw === null
+          ? (await kv.setIfNotExists(key, next, { ttlSeconds: BUDGET_TTL_SECONDS })).ok
+          : await kv.compareAndSet(key, raw, next, BUDGET_TTL_SECONDS);
+      if (taken) return { ok: true, used: current + count, limit };
+    }
+  } catch {
+    // silent-swallow-ok: fail closed — the caller refuses the action.
+  }
+  return { ok: false, reason: "unavailable" };
+}
+
+/**
+ * Lot B — give back `count` uses counted for an action that did not happen
+ * (a batch refused or stopped after its uses were counted). Best effort:
+ * never below zero, never throws.
+ */
+export async function releaseBudget(input: {
+  deviceId: string;
+  kind: BudgetKind;
+  count: number;
+  now?: number | undefined;
+  kv?: KVStore | undefined;
+}): Promise<void> {
+  if (input.count <= 0) return;
+  const key = budgetKey(input.deviceId, input.kind, input.now);
+  try {
+    const kv = input.kv ?? getKVStore();
+    for (let attempt = 0; attempt < CAS_ATTEMPTS; attempt++) {
+      const raw = await kv.get(key);
+      const current = raw === null ? 0 : Number(raw);
+      if (raw === null || !Number.isSafeInteger(current) || current <= 0) return;
+      const next = String(Math.max(0, current - input.count));
+      if (typeof kv.compareAndSet !== "function") {
+        await kv.set(key, next, BUDGET_TTL_SECONDS);
+        return;
+      }
+      if (await kv.compareAndSet(key, raw, next, BUDGET_TTL_SECONDS)) return;
+    }
+  } catch {
+    // silent-swallow-ok: a refund is a convenience; the counter expires with the day.
+  }
+}
+
 /**
  * AGT-11 — today's usage of every kind for a device (0 when no counter).
  * Never throws: an unreadable counter reads `null`.

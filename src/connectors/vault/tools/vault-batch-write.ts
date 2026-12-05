@@ -29,7 +29,13 @@ import type { ToolResult } from "@/core/types";
 import { getCallerVaultBackend, VaultZoneError } from "../lib/scoped";
 import { ensureProvenance } from "../lib/provenance";
 import { withMarkdownExtension } from "../lib/paths";
-import type { VaultBatchOp, VaultBatchOpResult, VaultBatchOutcome } from "../lib/backend";
+import {
+  VaultBatchRollbackError,
+  VaultPathKindError,
+  type VaultBatchOp,
+  type VaultBatchOpResult,
+  type VaultBatchOutcome,
+} from "../lib/backend";
 import {
   APPEND_SEPARATOR,
   BATCH_MAX_BYTES,
@@ -405,6 +411,20 @@ export async function handleVaultBatchWrite(args: VaultBatchWriteArgs): Promise<
         true
       );
     }
+    // A folder, a link or a submodule where an operation names a note (no client guard).
+    if (err instanceof VaultPathKindError) {
+      return jsonResult(
+        {
+          success: false,
+          atomic,
+          error: "refused",
+          ...(err.index !== null ? { op_index: err.index } : {}),
+          message: err.userMessage,
+          results: notAttempted(ops, err.index, err.userMessage),
+        },
+        true
+      );
+    }
     // Refused before any operation ran (budget, the marking of an Asks first client's notes).
     if (err instanceof VaultZoneError || err instanceof VaultReorganizingError) {
       return jsonResult(
@@ -413,6 +433,21 @@ export async function handleVaultBatchWrite(args: VaultBatchWriteArgs): Promise<
           atomic,
           error: "refused",
           message: `Nothing was written: ${err.message}`,
+          results: notAttempted(ops),
+        },
+        true
+      );
+    }
+    // KV: the batch failed and notes changed by someone else since could not be put back.
+    if (err instanceof VaultBatchRollbackError) {
+      return jsonResult(
+        {
+          success: false,
+          atomic: true,
+          error: "failed",
+          message: `${errorText(err.cause)} — the operations applied were undone, except on ${err.notRestored.length} note(s) another writer changed meanwhile: their change is kept.`,
+          not_restored: err.notRestored,
+          conduct: "Read the notes listed in not_restored before sending the batch again.",
           results: notAttempted(ops),
         },
         true
@@ -446,7 +481,7 @@ export async function handleVaultBatchWrite(args: VaultBatchWriteArgs): Promise<
         error: "partial",
         message: `Google Drive has no multi-note transaction: ${applied} operation(s) applied, operation ${index + 1} (${failed.op} ${failed.path}) failed — ${failed.error ?? "error"} — and the rest was not attempted.`,
         conduct:
-          "Fix the cause, then call vault_batch_write again with the same operations: the ones already applied are recognized and skipped.",
+          "Fix the cause, then call vault_batch_write again with the same operations within the hour: the ones already applied are recognized and skipped.",
         results,
       },
       true
@@ -495,19 +530,30 @@ export function describeVaultBatch(args: Record<string, unknown>): {
   ops.forEach((o, i) => {
     counts.set(o.op, (counts.get(o.op) ?? 0) + 1);
     const n = `${i + 1}.`;
+    // The note as it will be saved ('.md' added to a write or append), and the conditions set.
+    const note = (p: string | undefined) => oneLineJson(withMarkdownExtension(p ?? "").path);
+    const flags: string[] = [];
+    if (typeof o.sha === "string") flags.push(`only at version ${oneLineJson(o.sha.slice(0, 12))}`);
     if (o.op === "move") {
+      if (o.overwrite) flags.push("replaces the note there");
       lines.push(
-        `${n} move ${oneLineJson(o.from ?? "")} → ${oneLineJson(o.to ?? "")}${o.overwrite ? " (replaces the note there)" : ""}`
+        `${n} move ${oneLineJson(o.from ?? "")} → ${oneLineJson(o.to ?? "")}${flags.length ? ` (${flags.join(", ")})` : ""}`
       );
     } else if (o.op === "delete") {
-      lines.push(`${n} delete ${oneLineJson(o.path ?? "")}`);
+      if (o.overwrite) flags.push("even if unread");
+      lines.push(
+        `${n} delete ${oneLineJson(o.path ?? "")}${flags.length ? ` (${flags.join(", ")})` : ""}`
+      );
     } else {
       const content = typeof o.content === "string" ? o.content : "";
-      const what =
-        o.op === "write"
-          ? `write ${oneLineJson(o.path ?? "")} (${size(Buffer.byteLength(content, "utf8"))}${o.overwrite ? ", replaces it even if unread" : ""})`
-          : `append to ${oneLineJson(o.path ?? "")} (${size(Buffer.byteLength(content, "utf8"))}${o.create_if_missing ? ", creates it if missing" : ""})`;
-      lines.push(`${n} ${what}`, `   first lines: ${firstLines(content)}`);
+      flags.unshift(size(Buffer.byteLength(content, "utf8")));
+      if (o.op === "write" && o.overwrite) flags.push("replaces it even if unread");
+      if (o.op === "append" && o.create_if_missing) flags.push("creates it if missing");
+      const what = o.op === "write" ? "write" : "append to";
+      lines.push(
+        `${n} ${what} ${note(o.path)} (${flags.join(", ")})`,
+        `   first lines: ${firstLines(content)}`
+      );
     }
   });
   const summary = [...counts].map(([k, v]) => `${v} ${k}${v > 1 ? "s" : ""}`).join(", ");

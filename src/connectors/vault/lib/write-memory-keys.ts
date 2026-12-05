@@ -10,6 +10,8 @@ import { normalizeZonePath } from "@/core/vault-zones";
 export const SEEN_KEY_PREFIX = "vault:seen:";
 export const LAST_WRITER_KEY_PREFIX = "vault:lastwriter:";
 export const PREVIOUS_KEY_PREFIX = "vault:prev:";
+/** Lot B (Drive): a batch that stopped partway, so that sending it again is a replay. */
+export const BATCH_RETRY_KEY_PREFIX = "vault:batchretry:";
 
 /** Stable hash of a vault path (compared after normalisation). */
 export function pathHash(path: string): string {

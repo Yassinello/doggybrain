@@ -65,7 +65,7 @@
  * `Doggybrain-Client: <id>` / `Doggybrain-Tool: <tool>`. "The token owner":
  * exactly the messages and author of before (no client name anywhere).
  */
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
 import { getContextKVStore } from "@/core/request-context";
 import type { KVStore } from "@/core/kv-store";
@@ -80,6 +80,7 @@ import { readVaultWriteSettings, type VaultWriteSettings } from "@/core/vault-wr
 import {
   destinationExistsError,
   VaultBatchConflictError,
+  VaultPathKindError,
   type BatchOptions,
   type CommitAuthor,
   type MoveOptions,
@@ -98,6 +99,7 @@ import {
 import { APPEND_SEPARATOR, appendedNote, batchOpPaths, batchOpTarget } from "./batch";
 import { hasUnreadableFrontmatter, noteAgent, noteProvenance } from "./provenance";
 import {
+  BATCH_RETRY_KEY_PREFIX,
   LAST_WRITER_KEY_PREFIX,
   pathHash,
   previousKey,
@@ -110,6 +112,8 @@ export const PREVIOUS_MAX = 3;
 export const SEEN_TTL_SECONDS = 7 * 24 * 3600;
 export const LAST_WRITER_TTL_SECONDS = 30 * 24 * 3600;
 export const PREVIOUS_TTL_SECONDS = 7 * 24 * 3600;
+/** Lot B (Drive): how long a batch that stopped partway can be sent again as a replay. */
+export const BATCH_RETRY_TTL_SECONDS = 3600;
 /** A refusal carries the whole note up to this size, else an excerpt. */
 export const CONFLICT_CONTENT_MAX_BYTES = 20 * 1024;
 const EXCERPT_CHARS = 4000;
@@ -199,6 +203,19 @@ export async function publicClientId(
 
 export function seenKey(writer: Pick<VaultWriter, "key">, path: string): string {
   return `${SEEN_KEY_PREFIX}${writer.key}:${pathHash(path)}`;
+}
+
+/**
+ * Lot B (Drive): the marker of a batch that stopped partway, per client and
+ * per batch (a hash of its operations). Only while it exists is the same
+ * batch sent again a replay: ops found applied by this client are skipped.
+ */
+export function batchRetryKey(
+  writer: Pick<VaultWriter, "key">,
+  ops: readonly VaultBatchOp[]
+): string {
+  const hash = createHash("sha256").update(JSON.stringify(ops), "utf8").digest("hex");
+  return `${BATCH_RETRY_KEY_PREFIX}${writer.key}:${hash.slice(0, 32)}`;
 }
 
 function lastWriterKey(path: string): string {
@@ -1011,8 +1028,13 @@ export function createWriteGuard(
       const fail = (err: unknown): never => {
         throw new VaultBatchOpError(index, op.op, err);
       };
+      // A folder, a link or a submodule where the operation names a note: this operation is refused.
+      const read = (p: string) =>
+        readPlanned(p).catch((err: unknown) =>
+          err instanceof VaultPathKindError ? fail(err) : Promise.reject(err)
+        );
       if (op.op === "write") {
-        const current = await readPlanned(op.path);
+        const current = await read(op.path);
         const seenBefore = await seenVersion(kv, writer, op.path);
         const item: Planned = { index, op, change: null, seenBefore, before: current };
         if (op.expectedVersion) {
@@ -1076,7 +1098,7 @@ export function createWriteGuard(
         planned.push(item);
       } else if (op.op === "append") {
         // WRT-03: an append never needs a read; it is applied at the version found.
-        const current = await readPlanned(op.path);
+        const current = await read(op.path);
         const seenBefore = await seenVersion(kv, writer, op.path);
         const item: Planned = { index, op, change: null, seenBefore, before: current };
         const sep = op.separator ?? APPEND_SEPARATOR;
@@ -1104,18 +1126,18 @@ export function createWriteGuard(
         }
         planned.push(item);
       } else if (op.op === "move") {
-        const source = await readPlanned(op.from);
+        const source = await read(op.from);
         const seenBefore = await seenVersion(kv, writer, op.from);
         const item: Planned = { index, op, change: null, seenBefore, before: source };
         if (!source) {
-          const dest = replay ? await readPlanned(op.to) : null;
+          const dest = replay ? await read(op.to) : null;
           if (dest && (await wroteLast(op.to, dest.sha))) item.alreadySha = dest.sha;
           else fail(new VaultNotFoundError(op.from));
           planned.push(item);
           continue;
         }
         let expectedDest: string | undefined;
-        const dest = await readPlanned(op.to);
+        const dest = await read(op.to);
         if (dest) {
           if (!op.overwrite) fail(destinationExistsError(op.to));
           const seen = await seenVersion(kv, writer, op.to);
@@ -1146,7 +1168,7 @@ export function createWriteGuard(
         };
         planned.push(item);
       } else {
-        const current = await readPlanned(op.path);
+        const current = await read(op.path);
         const item: Planned = { index, op, change: null, seenBefore: null, before: current };
         if (!current) {
           // Replay: deleting a note already gone does nothing.
@@ -1231,10 +1253,14 @@ export function createWriteGuard(
     };
     const kv = kvOf();
     const appended = new Set(ops.filter((o) => o.op === "append").map((o) => batchOpTarget(o)));
+    // Drive: a replay only when this very batch stopped partway before (marker, 1 hour);
+    // otherwise a missing note is not_found and an append always applies.
+    const retryKey = mode.atomic ? null : batchRetryKey(writer, ops);
+    const replay = retryKey !== null && (await kv.get(retryKey).catch(() => null)) !== null;
     let planned: Planned[];
     let outcome: VaultBatchOutcome;
     for (let attempt = 0; ; attempt++) {
-      planned = await planBatch(ops, s, !mode.atomic);
+      planned = await planBatch(ops, s, replay);
       const sent = planned.flatMap((p) => (p.change ? [p.change] : []));
       if (sent.length === 0) {
         outcome = { atomic: mode.atomic, results: [] };
@@ -1244,6 +1270,11 @@ export function createWriteGuard(
         outcome = await perform(sent, base);
         break;
       } catch (err) {
+        // The storage refused one operation's path (GitHub: a folder there): name it in the batch.
+        if (err instanceof VaultPathKindError && err.index !== null) {
+          const p = planned.filter((x) => x.change)[err.index];
+          if (p) throw new VaultBatchOpError(p.index, p.op.op, err);
+        }
         if (!(err instanceof VaultBatchConflictError)) throw err;
         // WRT-03: appends lost a race — plan again on the notes as they are now.
         if (attempt < BATCH_APPEND_BACKOFF_MS.length && err.paths.every((p) => appended.has(p))) {
@@ -1331,6 +1362,11 @@ export function createWriteGuard(
         });
       }
       results.push(out);
+    }
+    if (retryKey !== null && results.some((r) => r.status !== "applied")) {
+      await quietly(() => kv.set(retryKey, "1", BATCH_RETRY_TTL_SECONDS));
+    } else if (retryKey !== null && replay) {
+      await quietly(() => kv.delete(retryKey));
     }
     return { ...outcome, atomic: mode.atomic, results };
   }

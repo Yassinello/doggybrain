@@ -14,6 +14,7 @@ import {
   termMatches,
   type Searchable,
 } from "./search-rank";
+import { VaultPathKindError } from "./backend";
 import type { RecentNote, SearchResult, TreeFile, VaultFile, VaultListEntry } from "./backend";
 import { currentGithubTarget, fromRepoPath, toRepoPath, type GithubTarget } from "./github-target";
 
@@ -127,6 +128,24 @@ export function sanitizeSearchQuery(query: string): string {
     .trim();
 }
 
+/**
+ * Security review (lot B): the Contents API answers a folder with its
+ * listing (an array), a symbolic link or a submodule with their own type,
+ * and a link to a file with THAT file (another path). Only a regular file
+ * at the path asked is a note: anything else is refused, never read or
+ * written as one.
+ */
+function assertNoteResponse(t: GithubTarget, path: string, data: unknown): GitHubContentResponse {
+  if (Array.isArray(data)) throw new VaultPathKindError(path, "folder");
+  const d = data as GitHubContentResponse;
+  if (d?.type === "dir") throw new VaultPathKindError(path, "folder");
+  // `type` is always sent by GitHub; a stub without one is taken as a file.
+  if ((d?.type !== undefined && d.type !== "file") || d?.path !== toRepoPath(t, path)) {
+    throw new VaultPathKindError(path, "not_a_note");
+  }
+  return d;
+}
+
 // --- Read ---
 
 export async function vaultRead(path: string): Promise<VaultFile> {
@@ -146,7 +165,7 @@ export async function vaultRead(path: string): Promise<VaultFile> {
     throw new Error(`GitHub API error: ${res.status}`);
   }
 
-  const data = (await res.json()) as GitHubContentResponse;
+  const data = assertNoteResponse(t, path, await res.json());
   const repoPath = fromRepoPath(t, data.path) ?? path;
   // FIX-02: over 1 MB the Contents API answers without the content
   // (`encoding: "none"`); read the bytes with the raw media type, up to
@@ -317,7 +336,7 @@ export async function vaultWrite(
   if (!existingSha && !opts.createOnly) {
     const getRes = await fetchWithTimeout(url, { headers: headers(pat) }, FETCH_TIMEOUT);
     if (getRes.ok) {
-      const existing = (await getRes.json()) as GitHubContentResponse;
+      const existing = assertNoteResponse(t, path, await getRes.json());
       existingSha = existing.sha;
     } else if (getRes.status !== 404) {
       throw new Error(`GitHub API error: ${getRes.status}`);
@@ -366,7 +385,7 @@ export async function vaultDelete(
         throw new VaultAuthError(`GitHub API ${getRes.status} for ${path}`);
       throw new Error(`GitHub API error: ${getRes.status}`);
     }
-    const existing = (await getRes.json()) as GitHubContentResponse;
+    const existing = assertNoteResponse(t, path, await getRes.json());
     sha = existing.sha;
   }
 
@@ -595,7 +614,8 @@ async function treeGrep(
         );
         if (!res.ok) return nameOnly();
 
-        const data = (await res.json()) as GitHubContentResponse;
+        // A link or anything but a note: the name only, never the file it points to.
+        const data = assertNoteResponse(target, file.path, await res.json());
         const content = Buffer.from(data.content, "base64").toString("utf-8");
         const body = searchable(content);
         const s = scoreNote(terms, name, body);

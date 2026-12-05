@@ -29,20 +29,20 @@ Writes, appends, moves and deletes in one call:
 Every operation follows the rules of its single tool, all checked **before anything is written**: one refusal ⇒ nothing is written.
 
 - `error: "conflict"` — some notes were not read by you at their current version, or changed (`sha`). `conflicts[]` holds one lot A refusal per note (`op_index`, `reason`, `current_sha`, `last_change`, `content`, `counted_as_read`). **Merge, then call the batch again**: the notes shown whole now count as read, the same batch goes through. Above 100 KB of refused text in all, some come with `content: null` and must be read with `vault_read` / `vault_batch_read` first. Appends never need a read.
-- `error: "refused"` with `op_index` — one operation is not allowed (outside your write folders, the memory folder or the profile note, a note missing, a destination taken without `overwrite`, a move whose source you may not read). Fix that operation; nothing was written.
+- `error: "refused"` with `op_index` — one operation is not allowed (outside your write folders, the memory folder or the profile note, a note missing, a destination taken without `overwrite`, a move whose source you may not read, on GitHub **a path that is a folder or lies under a note, or a symbolic link**). Fix that operation; nothing was written.
 - `error: "refused"` with `tool` — the batch uses a single tool your profile does not allow (`vault_delete` for an Asks first client or the `memory` level, a tool blocked or turned off). Remove those operations.
 - `error: "invalid"` — the batch itself (empty, over 50, over 2 MB, a path twice, a field missing or not taken by that operation).
 - `approval_required` — one of the single tools needs the owner's approval for you: **one** approval covers the whole batch (the owner sees every operation). Call again with `preview_id` once approved; the stored batch runs, other arguments are ignored.
-- `error: "partial"` (Google Drive only) — some operations were applied, one failed, the rest not attempted. Fix the cause and **call again with the same operations**: those already applied are recognised (`already: true`) and not done twice (an append is not repeated; a delete of a note already gone counts as done).
-- `error: "failed"` (GitHub, Doggybrain storage) — something failed while committing: nothing was written; try again.
+- `error: "partial"` (Google Drive only) — some operations were applied, one failed, the rest not attempted. Fix the cause and **call again with the same operations within the hour**: those already applied are recognised (`already: true`) and not done twice (an append is not repeated; a delete of a note already gone counts as done). This holds only for the very batch that stopped: any other batch, or the same one sent after a success, runs as new (an append applies again, a missing note is `not_found`).
+- `error: "failed"` (GitHub, Doggybrain storage) — something failed while committing: nothing was written; try again. Rare, on the Doggybrain storage: `not_restored` lists notes another writer changed while the batch was being undone; their change is kept — read them before trying again.
 
 ### `vault_move` on GitHub
 
-One commit through the Git Data API: never a copy left behind without its delete. `partial_move` no longer happens on GitHub (it can still on the Doggybrain storage). Refusals are unchanged.
+One commit through the Git Data API: never a copy left behind without its delete. `partial_move` no longer happens on GitHub (it can still on the Doggybrain storage). New refusal: a destination that is a folder (`"Zone/Sub"` where `Zone/Sub/` holds notes) or lies under a note, and a source that is a symbolic link — name a note path (ending in `.md`) instead. `vault_read` of a folder or a link is refused the same way.
 
 ### For Captain (`captain-infra`)
 
-- Asks first: a batch writes only in your work folder, never deletes (as `vault_delete`), spends **one `vaultWrites` per operation**, and is refused whole when today's budget cannot cover it.
+- Asks first: a batch writes only in your work folder, never deletes (as `vault_delete`), spends **one `vaultWrites` per operation**, and is refused whole when today's budget cannot cover it (counted all at once; given back when the storage refuses the batch, and for the operations a Drive batch did not apply).
 - Moving or filing several notes of your folder: one `vault_batch_write` instead of a sequence of `vault_move` (one commit, nothing half done).
 
 ## 0.1.39 — safe writes (vault spec, lot A)

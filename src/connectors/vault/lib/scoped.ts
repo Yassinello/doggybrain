@@ -49,7 +49,9 @@ import {
   assistBudgetLimit,
   budgetRefusalText,
   consumeBudget,
+  consumeBudgetMany,
   readBudgetUsage,
+  releaseBudget,
   type BudgetOutcome,
 } from "@/core/budgets";
 import {
@@ -76,7 +78,13 @@ import {
 import { decideToolAccess, type AccessGatedTool } from "@/core/tool-access";
 import { toolGateContext } from "@/core/tool-gate-context";
 import { shouldPropose } from "@/core/tool-rules";
-import { computeStats, type BatchOptions, type VaultBackend, type VaultBatchOp } from "./backend";
+import {
+  computeStats,
+  type BatchOptions,
+  type VaultBackend,
+  type VaultBatchOp,
+  type VaultBatchOutcome,
+} from "./backend";
 import { checkBatchShape, resolveAppends, sequentialBatch } from "./batch";
 import {
   attachRecentAuthors,
@@ -174,6 +182,14 @@ export interface ScopedVaultDeps {
    * when `consumeVaultWrite` is replaced).
    */
   vaultWritesUsed?: (deviceId: string) => Promise<number | null>;
+  /**
+   * Lot B (security review): count `n` vault writes at once, or none.
+   * Default: `consumeBudgetMany` (one compare-and-set); when only
+   * `consumeVaultWrite` is replaced, one by one after the `vaultWritesUsed` check.
+   */
+  consumeVaultWrites?: (deviceId: string, limit: number, n: number) => Promise<BudgetOutcome>;
+  /** Lot B: give back `n` vault writes counted for operations that did not happen. */
+  releaseVaultWrites?: (deviceId: string, n: number) => Promise<void>;
 }
 
 function normalizeFolders(list: readonly string[] | null | undefined): string[] | null {
@@ -435,6 +451,19 @@ export function scopedVaultBackend(
     return p;
   }
 
+  const consumeVaultWrites =
+    deps.consumeVaultWrites ??
+    (deps.consumeVaultWrite
+      ? consumeOneByOne
+      : (deviceId: string, limit: number, count: number) =>
+          consumeBudgetMany({ deviceId, kind: "vaultWrites", limit, count }));
+  const releaseVaultWrites =
+    deps.releaseVaultWrites ??
+    (deps.consumeVaultWrite
+      ? async () => undefined
+      : (deviceId: string, count: number) =>
+          releaseBudget({ deviceId, kind: "vaultWrites", count }));
+
   const vaultWritesUsed =
     deps.vaultWritesUsed ??
     (deps.consumeVaultWrite
@@ -449,16 +478,36 @@ export function scopedVaultBackend(
   async function chargeWrites(n: number): Promise<void> {
     if (!isAssist || n === 0) return;
     const limit = s.vaultWritesLimit ?? assistBudgetLimit(null, "vaultWrites");
-    const used = await vaultWritesUsed(s.deviceId).catch(() => null);
-    if (used !== null && used + n > limit) {
+    const outcome = await consumeVaultWrites(s.deviceId, limit, n);
+    if (outcome.ok) return;
+    if (outcome.reason === "exhausted") {
       throw new VaultZoneError(
-        `This batch needs ${n} vault writes and this client has ${Math.max(0, limit - used)} left today (daily limit ${limit}). Nothing was written: split the batch, or ask the owner to raise the limit in Doggybrain → Profiles.`
+        `This batch needs ${n} vault writes and this client has ${Math.max(0, limit - outcome.used)} left today (daily limit ${limit}). Nothing was written: split the batch, or ask the owner to raise the limit in Doggybrain → Profiles.`
       );
     }
-    for (let i = 0; i < n; i++) {
-      const outcome = await consumeVaultWrite(s.deviceId, limit);
-      if (!outcome.ok) throw new VaultZoneError(budgetRefusalText("vaultWrites", outcome));
+    throw new VaultZoneError(budgetRefusalText("vaultWrites", outcome));
+  }
+
+  /** Lot B: the writes counted for operations that did not happen are given back. */
+  async function refundWrites(n: number): Promise<void> {
+    if (!isAssist || n <= 0) return;
+    await releaseVaultWrites(s.deviceId, n).catch(() => undefined);
+  }
+
+  /** The legacy count (tests replacing `consumeVaultWrite`): checked, then one by one. */
+  async function consumeOneByOne(deviceId: string, limit: number, n: number) {
+    const used = await vaultWritesUsed(deviceId).catch(() => null);
+    if (used !== null && used + n > limit) {
+      return { ok: false as const, reason: "exhausted" as const, used, limit };
     }
+    for (let i = 0; i < n; i++) {
+      const outcome = await consumeVaultWrite(deviceId, limit);
+      if (!outcome.ok) {
+        await releaseVaultWrites(deviceId, i).catch(() => undefined);
+        return outcome;
+      }
+    }
+    return { ok: true as const, used: (used ?? 0) + n, limit };
   }
 
   async function chargeWrite(): Promise<void> {
@@ -572,7 +621,6 @@ export function scopedVaultBackend(
           return p;
         }
       });
-      let charged = false;
       const perform = async (changes: VaultBatchOp[], o: BatchOptions) => {
         const ready = isAssist
           ? await Promise.all(
@@ -581,11 +629,20 @@ export function scopedVaultBackend(
               )
             )
           : changes;
-        if (!charged) {
-          await chargeWrites(ready.length);
-          charged = true;
+        // Counted per attempt, given back when the storage refuses it (a
+        // conflict, a failure) or for the operations a Drive batch did not apply.
+        await chargeWrites(ready.length);
+        let outcome: VaultBatchOutcome;
+        try {
+          outcome = inner.batch
+            ? await inner.batch(ready, o)
+            : await sequentialBatch(inner, ready, o);
+        } catch (err) {
+          await refundWrites(ready.length);
+          throw err;
         }
-        return inner.batch ? inner.batch(ready, o) : sequentialBatch(inner, ready, o);
+        await refundWrites(outcome.results.filter((r) => r.status !== "applied").length);
+        return outcome;
       };
       if (guard) {
         return guard.batch(checked, opts, perform, {
