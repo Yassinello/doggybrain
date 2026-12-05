@@ -351,6 +351,39 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
     if (!meta || meta.md5Checksum !== expected) throw new VaultConflictError(path);
   }
 
+  /**
+   * WRT-03 / RUL-03 — create-only on Drive, which has no conditional create:
+   * after creating, list the files of that name in the folder again; when
+   * another client created one too, the oldest stays and this one goes to
+   * the trash, then the write is refused as a conflict. The window is the
+   * time between the two lists (documented: docs/specs/vault-cdc.md §4).
+   */
+  async function keepOldestCopy(path: string, parent: string, mine: DriveFileMeta): Promise<void> {
+    const q =
+      `${driveQuoted(parent)} in parents and trashed = false and ` +
+      `mimeType != ${driveQuoted(FOLDER_MIME)} and name = ${driveQuoted(baseName(path))}`;
+    const found = await client.json<{ files?: Array<DriveFileMeta & { createdTime?: string }> }>(
+      `${DRIVE_API}/files?q=${encodeURIComponent(q)}&orderBy=createdTime&pageSize=10` +
+        `&fields=${encodeURIComponent(`files(${FILE_FIELDS},createdTime)`)}` +
+        `&supportsAllDrives=true&includeItemsFromAllDrives=true`
+    );
+    const copies = found.files ?? [];
+    if (copies.length <= 1) return;
+    const oldest = [...copies].sort((a, b) =>
+      (a.createdTime ?? "") < (b.createdTime ?? "")
+        ? -1
+        : (a.createdTime ?? "") > (b.createdTime ?? "")
+          ? 1
+          : a.id < b.id
+            ? -1
+            : 1
+    )[0]!;
+    if (oldest.id === mine.id) return;
+    await trash(mine);
+    remember(path, oldest);
+    throw new VaultConflictError(path);
+  }
+
   async function trash(meta: DriveFileMeta): Promise<void> {
     await client.json(
       `${DRIVE_API}/files/${encodeURIComponent(meta.id)}?fields=id&supportsAllDrives=true`,
@@ -359,6 +392,19 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
   }
 
   const fileFields = encodeURIComponent(FILE_FIELDS);
+
+  /**
+   * Vault spec lot A: Drive has no conditional update, so the version check
+   * and the upload of one instance are serialised (two clients served by
+   * the same instance never lose a write); across instances the window is
+   * the few milliseconds between the check and the upload.
+   */
+  let mutations: Promise<unknown> = Promise.resolve();
+  function serialised<T>(fn: () => Promise<T>): Promise<T> {
+    const run = mutations.then(fn, fn);
+    mutations = run.catch(() => undefined);
+    return run;
+  }
 
   const backend: DriveVaultBackend = {
     kind: "drive",
@@ -384,72 +430,81 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
       });
     },
 
-    async write(path, content, opts) {
-      validateVaultWritePath(path);
-      const existing = await findFile(path, true);
-      checkExpected(path, existing, opts?.expectedVersion);
-      let meta: DriveFileMeta;
-      if (existing) {
-        meta = await client.json<DriveFileMeta>(
-          `${DRIVE_UPLOAD}/files/${encodeURIComponent(existing.id)}?uploadType=media` +
-            `&fields=${fileFields}&supportsAllDrives=true`,
-          { method: "PATCH", contentType: "text/markdown; charset=UTF-8", body: content }
-        );
-      } else {
-        const parent = await folderId(dirOf(path), true);
-        const { body, contentType } = multipartBody(
-          { name: baseName(path), parents: [parent], mimeType: "text/markdown" },
-          content
-        );
-        meta = await client.json<DriveFileMeta>(
-          `${DRIVE_UPLOAD}/files?uploadType=multipart&fields=${fileFields}&supportsAllDrives=true`,
-          { method: "POST", contentType, body }
-        );
-      }
-      remember(path, meta);
-      return {
-        path,
-        sha: meta.md5Checksum ?? versionOf("drive", content),
-        created: !existing,
-      };
-    },
-
-    async delete(path, opts) {
-      validateVaultWritePath(path);
-      const meta = await findFile(path, true);
-      if (!meta) throw new VaultNotFoundError(path);
-      checkExpected(path, meta, opts?.expectedVersion);
-      await trash(meta);
-      remember(path, null);
-      return { path };
-    },
-
-    async move(from, to, opts) {
-      validateVaultWritePath(from);
-      validateVaultWritePath(to);
-      if (from === to) throw new Error("Source and destination are the same path");
-      const source = await findFile(from, true);
-      if (!source) throw new VaultNotFoundError(from);
-      const dest = await findFile(to, true);
-      if (dest && !opts?.overwrite) throw destinationExistsError(to);
-      if (dest) {
-        await trash(dest);
-        remember(to, null);
-      }
-      const fromDir = await folderId(dirOf(from), false);
-      const toDir = await folderId(dirOf(to), true);
-      let url = `${DRIVE_API}/files/${encodeURIComponent(source.id)}?fields=${fileFields}&supportsAllDrives=true`;
-      if (fromDir && toDir && fromDir !== toDir) {
-        url += `&addParents=${encodeURIComponent(toDir)}&removeParents=${encodeURIComponent(fromDir)}`;
-      }
-      const meta = await client.json<DriveFileMeta>(url, {
-        method: "PATCH",
-        contentType: "application/json",
-        body: JSON.stringify({ name: baseName(to) }),
+    write(path, content, opts) {
+      return serialised(async () => {
+        validateVaultWritePath(path);
+        const existing = await findFile(path, true);
+        // WRT-03: a create-only write never replaces a note.
+        if (opts?.createOnly && existing) throw new VaultConflictError(path);
+        checkExpected(path, existing, opts?.expectedVersion);
+        let meta: DriveFileMeta;
+        if (existing) {
+          meta = await client.json<DriveFileMeta>(
+            `${DRIVE_UPLOAD}/files/${encodeURIComponent(existing.id)}?uploadType=media` +
+              `&fields=${fileFields}&supportsAllDrives=true`,
+            { method: "PATCH", contentType: "text/markdown; charset=UTF-8", body: content }
+          );
+        } else {
+          const parent = await folderId(dirOf(path), true);
+          const { body, contentType } = multipartBody(
+            { name: baseName(path), parents: [parent], mimeType: "text/markdown" },
+            content
+          );
+          meta = await client.json<DriveFileMeta>(
+            `${DRIVE_UPLOAD}/files?uploadType=multipart&fields=${fileFields}&supportsAllDrives=true`,
+            { method: "POST", contentType, body }
+          );
+          if (opts?.createOnly && parent) await keepOldestCopy(path, parent, meta);
+        }
+        remember(path, meta);
+        return {
+          path,
+          sha: meta.md5Checksum ?? versionOf("drive", content),
+          created: !existing,
+        };
       });
-      remember(from, null);
-      remember(to, meta);
-      return { from, to };
+    },
+
+    delete(path, opts) {
+      return serialised(async () => {
+        validateVaultWritePath(path);
+        const meta = await findFile(path, true);
+        if (!meta) throw new VaultNotFoundError(path);
+        checkExpected(path, meta, opts?.expectedVersion);
+        await trash(meta);
+        remember(path, null);
+        return { path };
+      });
+    },
+
+    move(from, to, opts) {
+      return serialised(async () => {
+        validateVaultWritePath(from);
+        validateVaultWritePath(to);
+        if (from === to) throw new Error("Source and destination are the same path");
+        const source = await findFile(from, true);
+        if (!source) throw new VaultNotFoundError(from);
+        const dest = await findFile(to, true);
+        if (dest && !opts?.overwrite) throw destinationExistsError(to);
+        if (dest) {
+          await trash(dest);
+          remember(to, null);
+        }
+        const fromDir = await folderId(dirOf(from), false);
+        const toDir = await folderId(dirOf(to), true);
+        let url = `${DRIVE_API}/files/${encodeURIComponent(source.id)}?fields=${fileFields}&supportsAllDrives=true`;
+        if (fromDir && toDir && fromDir !== toDir) {
+          url += `&addParents=${encodeURIComponent(toDir)}&removeParents=${encodeURIComponent(fromDir)}`;
+        }
+        const meta = await client.json<DriveFileMeta>(url, {
+          method: "PATCH",
+          contentType: "application/json",
+          body: JSON.stringify({ name: baseName(to) }),
+        });
+        remember(from, null);
+        remember(to, meta);
+        return { from, to };
+      });
     },
 
     async list(folder) {
@@ -568,6 +623,7 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
           message: "Changed in Google Drive",
           date,
           author: m.lastModifyingUser?.displayName ?? "Google Drive",
+          ...(m.md5Checksum ? { version: m.md5Checksum } : {}),
         });
       }
       rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));

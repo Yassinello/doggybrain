@@ -26,6 +26,8 @@ export interface FakeDriveFile {
   parents: string[];
   content: Buffer;
   modifiedTime: string;
+  /** Vault spec WRT-03: creation time (create-only keeps the oldest copy). */
+  createdTime?: string;
   trashed: boolean;
 }
 
@@ -127,13 +129,15 @@ export class FakeGoogleDrive {
     mimeType = "text/markdown"
   ): string {
     const id = `file${++this.seq}`;
+    const at = this.tick();
     this.files.set(id, {
       id,
       name,
       mimeType,
       parents: [parent],
       content: typeof content === "string" ? Buffer.from(content, "utf8") : content,
-      modifiedTime: this.tick(),
+      modifiedTime: at,
+      createdTime: at,
       trashed: false,
     });
     return id;
@@ -169,6 +173,7 @@ export class FakeGoogleDrive {
       parents: f.parents,
       trashed: f.trashed,
       modifiedTime: f.modifiedTime,
+      ...(f.createdTime ? { createdTime: f.createdTime } : {}),
       lastModifyingUser: { displayName: "Owner" },
       capabilities: { canAddChildren: f.mimeType === FOLDER },
       ...(f.mimeType === FOLDER
@@ -241,6 +246,8 @@ export class FakeGoogleDrive {
       let list = [...this.files.values()].filter((f) => f.id !== "root" && this.matches(f, q));
       if ((url.searchParams.get("orderBy") ?? "").startsWith("modifiedTime desc")) {
         list.sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
+      } else if (url.searchParams.get("orderBy") === "createdTime") {
+        list.sort((a, b) => ((a.createdTime ?? "") < (b.createdTime ?? "") ? -1 : 1));
       }
       const size = Math.min(Number(url.searchParams.get("pageSize") ?? 100), this.pageSize);
       const start = Number(url.searchParams.get("pageToken") ?? 0);

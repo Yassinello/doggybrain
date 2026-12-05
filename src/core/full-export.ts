@@ -67,6 +67,10 @@ const EXCLUDED_PREFIXES = [
   "vstore:",
   // Vault spec lot C (LAY-05): the reorganisation of the vault layout (job state).
   "vlayout:",
+  // Vault spec lot A (§4.1): concurrency memory (agent state).
+  "vault:seen:",
+  "vault:lastwriter:",
+  "vault:prev:",
   "skill:",
   "approvals:",
   "approval:",

@@ -164,6 +164,11 @@ export const EPHEMERAL_KEY_PREFIXES: readonly string[] = [
   // Vault spec lot C (LAY-05): the reorganisation of the vault layout (job,
   // its list of moves, lock, and the last one for "Undo").
   "vlayout:",
+  // Vault spec lot A (§4.1): what each client read, who wrote each note last,
+  // and the version replaced without having been read (KV storage).
+  "vault:seen:",
+  "vault:lastwriter:",
+  "vault:prev:",
 ];
 
 /**

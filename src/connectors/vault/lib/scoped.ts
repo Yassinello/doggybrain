@@ -75,6 +75,13 @@ import { decideToolAccess, type AccessGatedTool } from "@/core/tool-access";
 import { toolGateContext } from "@/core/tool-gate-context";
 import { shouldPropose } from "@/core/tool-rules";
 import { computeStats, type VaultBackend } from "./backend";
+import {
+  attachRecentAuthors,
+  createWriteGuard,
+  vaultWriterOf,
+  type VaultWriter,
+  type WriteGuardDeps,
+} from "./concurrency";
 import { noteProvenance, parseNoteFrontmatter, setFrontmatterFields } from "./provenance";
 import { getVaultBackend } from "./select";
 
@@ -108,6 +115,12 @@ export interface VaultCallerScope {
    * `assist`, which never writes either (rule 7).
    */
   reserved?: { memory?: ReservedReason; profile?: ReservedReason };
+  /**
+   * Vault spec lot A (WRT-01, WRT-04): who writes — the client whose reads
+   * the server remembers and whose name the commits carry. Absent: no
+   * concurrency layer, no commit identity (server code, tests of the zones).
+   */
+  writer?: VaultWriter | null;
 }
 
 /** Why a brain path is reserved for a caller (B-01). */
@@ -149,6 +162,8 @@ export interface ScopedVaultDeps {
   contextPath?: () => Promise<string>;
   /** Count one vault write. Default: `consumeBudget` in the root namespace. */
   consumeVaultWrite?: (deviceId: string, limit: number) => Promise<BudgetOutcome>;
+  /** Lot A: the store and settings of the concurrency layer. Default: the tenant's. */
+  writes?: WriteGuardDeps;
 }
 
 function normalizeFolders(list: readonly string[] | null | undefined): string[] | null {
@@ -180,6 +195,7 @@ export function vaultScopeOf(meta: CallerMeta | null | undefined): VaultCallerSc
     deviceId,
     vaultWritesLimit:
       meta.access === "assist" ? assistBudgetLimit(meta.budgets, "vaultWrites") : null,
+    writer: vaultWriterOf(meta),
   };
   // B-01: `assist` never writes the memory folder or the profile note (rule 7); every
   // other caller only when the brain tool that owns them is "Always allow".
@@ -442,6 +458,10 @@ export function scopedVaultBackend(
     return marked;
   }
 
+  // Lot A (spec §4.1): the concurrency layer and the commit identity, after
+  // the zone checks and before the budget is charged (a refusal costs nothing).
+  const guard = s.writer ? createWriteGuard(inner, s.writer, deps.writes) : null;
+
   const wrapped: VaultBackend = {
     kind: inner.kind,
 
@@ -451,22 +471,31 @@ export function scopedVaultBackend(
 
     async write(path, content, opts) {
       const p = await writePath(path);
-      const body = isAssist ? await markForAssist(p, content) : content;
-      await chargeWrite();
-      return inner.write(p, body, opts);
+      const perform = async (o: typeof opts) => {
+        const body = isAssist ? await markForAssist(p, content) : content;
+        await chargeWrite();
+        return inner.write(p, body, o);
+      };
+      return guard ? guard.write(p, opts, perform) : perform(opts);
     },
 
     async delete(path, opts) {
       const p = await writePath(path);
-      await chargeWrite();
-      return inner.delete(p, opts);
+      const perform = async (o: typeof opts) => {
+        await chargeWrite();
+        return inner.delete(p, o);
+      };
+      return guard ? guard.delete(p, opts, perform) : perform(opts);
     },
 
     async move(from, to, opts) {
       const f = await writePath(from);
       const t = await writePath(to);
-      await chargeWrite();
-      return inner.move(f, t, opts);
+      const perform = async (o: typeof opts) => {
+        await chargeWrite();
+        return inner.move(f, t, o);
+      };
+      return guard ? guard.move(f, t, opts, perform) : perform(opts);
     },
 
     async list(folder) {
@@ -519,7 +548,8 @@ export function scopedVaultBackend(
       if (!ok) return [];
       const notes = await inner.recent(limit, zonedReads && opts ? { ...opts, folder: arg } : opts);
       const { visible } = await readFilter();
-      return notes.filter((n) => visible(n.path));
+      const shown = notes.filter((n) => visible(n.path));
+      return guard ? guard.recent(shown) : shown;
     },
 
     async stats(folder) {
@@ -567,6 +597,22 @@ export function scopedVaultBackend(
 }
 
 /**
+ * Whether the current MCP caller may read `path` by its path (its read
+ * folders; everything without them). Used where a note is read from
+ * somewhere else than the storage (the version kept by lot A).
+ */
+export function callerCanReadPath(path: string): boolean {
+  const scope = vaultScopeOf(getCallerMeta());
+  if (!scope) return true;
+  try {
+    return vaultReadFilter(scope, []).canRead(normalizeZonePath(path));
+  } catch {
+    // silent-swallow-ok: a path that cannot be normalised is not readable.
+    return false;
+  }
+}
+
+/**
  * The vault backend for the current MCP caller: what the vault tools and
  * the `vault://` resources use. Server code that acts for the owner
  * (`my_context`, the dashboard, exports) keeps `getVaultBackend()`.
@@ -579,5 +625,12 @@ export function getCallerVaultBackend(opts: { owner?: "memory" } = {}): VaultBac
     const { memory: _m, ...rest } = scope.reserved;
     scope.reserved = rest;
   }
-  return scopedVaultBackend(getVaultBackend(), scope);
+  const backend = scopedVaultBackend(getVaultBackend(), scope);
+  if (scope) return backend;
+  // No client (the owner on loopback): writes as before; vault_recent still
+  // names the client that wrote a note last (WRT-07).
+  return {
+    ...backend,
+    recent: async (limit, o) => attachRecentAuthors(await backend.recent(limit, o), backend.kind),
+  };
 }

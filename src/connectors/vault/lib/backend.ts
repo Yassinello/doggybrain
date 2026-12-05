@@ -85,6 +85,12 @@ export interface RecentNote {
   message: string;
   date: string;
   author: string;
+  /**
+   * Vault spec WRT-07: the note's version when the backend knows it (KV,
+   * Drive) — matched with the last writer recorded by Doggybrain. Internal:
+   * `vault_recent` does not show it.
+   */
+  version?: string;
 }
 
 export interface RecentOptions {
@@ -92,11 +98,47 @@ export interface RecentOptions {
   since?: string | undefined;
 }
 
+/** Vault spec WRT-04: the Git author of a commit (GitHub only; the committer stays the token owner). */
+export interface CommitAuthor {
+  name: string;
+  email: string;
+}
+
 export interface WriteOptions {
-  /** Commit message (GitHub) or change note (KV, shown by vault_recent). */
+  /**
+   * Commit message (GitHub) or change note (KV, shown by vault_recent). It
+   * may carry trailers after a blank line (WRT-04): KV keeps the first line.
+   */
   message?: string | undefined;
   /** Optimistic concurrency: the version (`sha`) the caller last read. */
   expectedVersion?: string | undefined;
+  /**
+   * Vault spec WRT-03 / RUL-03: create the note only if it does not exist —
+   * atomically per storage (GitHub: PUT without `sha`; KV: SET NX; Drive:
+   * create, list again, keep the oldest). An existing note → `VaultConflictError`.
+   */
+  createOnly?: boolean | undefined;
+  /** WRT-04: commit author (GitHub). */
+  author?: CommitAuthor | undefined;
+  /**
+   * Vault spec WRT-01 (read by the scoped wrapper, never by a storage): the
+   * tool that writes (commit message, audit) and the escape of the unread
+   * note refusal (`overwrite: true`).
+   */
+  tool?: string | undefined;
+  overwrite?: boolean | undefined;
+  /** The message used when the commit author setting is "the token owner" (the pre-lot-A one). */
+  ownerMessage?: string | undefined;
+}
+
+/** WRT-01: what a write replaced without the caller having read it (protection off, or `overwrite`). */
+export interface OverwroteInfo {
+  /** Who wrote the replaced version, when Doggybrain recorded it. */
+  by: string | null;
+  at: string | null;
+  previous_sha: string;
+  /** How to get the replaced version back. */
+  recover: string;
 }
 
 export interface WriteResult {
@@ -105,12 +147,18 @@ export interface WriteResult {
   created: boolean;
   /** KV only: soft-limit warning (vault above the recommended total size). */
   warning?: string;
+  /** WRT-01: set when an unread version was replaced (scoped wrapper only). */
+  overwrote?: OverwroteInfo;
 }
 
 export interface MoveOptions {
   message?: string | undefined;
   /** Replace the destination when a note already exists there (default: refuse). */
   overwrite?: boolean | undefined;
+  /** WRT-04: commit author (GitHub). */
+  author?: CommitAuthor | undefined;
+  /** WRT-05 (scoped wrapper only): the pre-lot-A message, used when the author setting is the token owner. */
+  ownerMessage?: string | undefined;
 }
 
 /** B2 (2026-11 audit): vault_move never replaces an existing note silently. */
@@ -126,6 +174,8 @@ export interface MoveResult {
   to: string;
   /** Set when the note was copied but the original could not be removed. */
   deleteError?: string;
+  /** WRT-01: the destination replaced was not read by the caller (protection off). */
+  overwrote?: OverwroteInfo;
 }
 
 export interface VaultStats {
@@ -147,7 +197,7 @@ export interface VaultBackend {
   readonly kind: VaultBackendKind;
   read(path: string): Promise<VaultFile>;
   write(path: string, content: string, opts?: WriteOptions): Promise<WriteResult>;
-  delete(path: string, opts?: WriteOptions): Promise<{ path: string }>;
+  delete(path: string, opts?: WriteOptions): Promise<{ path: string; overwrote?: OverwroteInfo }>;
   move(from: string, to: string, opts?: MoveOptions): Promise<MoveResult>;
   list(folder?: string): Promise<VaultListEntry[]>;
   tree(folder?: string): Promise<TreeFile[]>;

@@ -238,6 +238,7 @@ export async function handleMemoryRemember(args: {
   try {
     await vault.write(found.path, next, {
       message: replaces ? `Replace a fact on ${subject}` : `Remember a fact on ${subject}`,
+      tool: "memory_remember",
       ...(found.file ? { expectedVersion: found.file.sha } : {}),
     });
   } catch (err) {
@@ -460,6 +461,7 @@ export async function handleMemoryForget(args: { id: string }): Promise<ToolResu
     await vault.write(hit.note.path, next, {
       message: `Forget a fact on ${format.noteSubject(hit.note.path, format.parseMemoryNote(hit.note.content))}`,
       expectedVersion: hit.note.sha,
+      tool: "memory_forget",
     });
     return {
       content: [

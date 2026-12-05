@@ -20,12 +20,16 @@ Moving the notes from one storage to another is a copy started from the same scr
 3. Grant **Contents: Read and write** and **Metadata: Read-only**
 4. Paste it in **Memory → Storage** (it is kept with your other credentials, never shown again)
 
+### Safe writes (every storage)
+- **Protect unread notes** (Memory → Storage → Writes, on by default): an AI client that rewrites, deletes or replaces a note it has not read at its current version is refused, and the answer gives it the note's current content — which then counts as read, so the same call made again goes through. \`vault_append\` never needs a read: it retries by itself when another client changed the note. \`overwrite: true\` replaces a note anyway (recorded in the client's activity).
+- **Commit author** (GitHub): each commit names the AI client that wrote it — author "_Claude_ via Doggybrain", message "_Claude_: vault_write Projects/plan.md", trailers \`Doggybrain-Client\` and \`Doggybrain-Tool\`; the committer stays the token's owner. Switch to **The token owner** to keep client names out of the history (recommended for a **public** repository: the screen warns about it).
+
 ### Move a GitHub vault into Doggybrain storage
 On this card, **Import GitHub vault into KV** copies the repository's Markdown files (other files are skipped, notes over 256 KB are reported as too large). A note that exists in both with different content is kept as it is here, unless you tick **Overwrite notes that exist in both**. The import never switches storage by itself: choose it in Memory → Storage when you are ready.
 
 ### Troubleshooting
 - _404 on the repo_: the token wasn't granted access to that specific repo — edit it and add it.
-- _"Note changed since it was read"_: someone (another AI client, Obsidian, you on GitHub) changed the note between your read and your write. Read it again with \`vault_read\`, then write again with the new \`sha\`. Nothing was overwritten.
+- _"Note changed since it was read"_ (or _"you have not read this note at its current version"_): someone (another AI client, Obsidian, you on GitHub) changed the note since this client read it, or this client never read it. The answer carries the current content: merge your change into it and write again (with the new \`sha\`, or without: the content returned counts as read). Nothing was overwritten.
 - _"Not a text note"_ or _"Too large to read as a note"_: the file is a PDF, an image or another binary file, or bigger than 10 MB. Open it in GitHub, Google Drive or Obsidian.
 - _Search returns nothing fresh (GitHub)_: GitHub's search index lags by 1–2 minutes after a commit; that's normal.
 - _A note is missing from listings (Doggybrain storage)_: it comes back on its own within a few minutes; to fix it now, click **Rebuild index** on this card. Notes themselves are never lost.`;

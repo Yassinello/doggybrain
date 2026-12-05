@@ -232,20 +232,89 @@ export function isShaConflict(status: number, body: string): boolean {
   return status === 422 && /\bsha\b/i.test(body);
 }
 
+/** WRT-02: waits before retrying a write that lost a branch race (+ jitter). */
+const BRANCH_RACE_BACKOFF_MS = [200, 400, 800] as const;
+let raceSleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Test hook: replace the wait between WRT-02 retries. */
+export function __setBranchRaceSleepForTests(fn: ((ms: number) => Promise<void>) | null): void {
+  raceSleep = fn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+}
+
+function raceDelay(attempt: number): number {
+  const base = BRANCH_RACE_BACKOFF_MS[attempt] ?? 800;
+  return base + Math.floor(Math.random() * base);
+}
+
+/** The blob SHA of the file at `url` now, or null when there is none. */
+async function currentFileSha(url: string, pat: string, path: string): Promise<string | null> {
+  const res = await fetchWithTimeout(url, { headers: headers(pat) }, FETCH_TIMEOUT);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403)
+      throw new VaultAuthError(`GitHub API ${res.status} for ${path}`);
+    throw new Error(`GitHub API error: ${res.status}`);
+  }
+  return ((await res.json()) as GitHubContentResponse).sha;
+}
+
+/**
+ * WRT-02: send a PUT or DELETE of the Contents API. A version conflict
+ * (FIX-01) is either a conflict on the NOTE (its version moved: refused
+ * with `VaultConflictError`) or a race on the BRANCH (the head moved for
+ * another file between GitHub's read and its ref update): the note's
+ * version is read again and, when it has not moved, the same request is
+ * sent again — 3 more times at most, after 200, 400, 800 ms plus jitter.
+ */
+async function sendWithBranchRetry(
+  url: string,
+  pat: string,
+  path: string,
+  method: "PUT" | "DELETE",
+  body: Record<string, unknown>,
+  /** The version the request expects (null: the file must not exist). */
+  expected: string | null
+): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchWithTimeout(
+      url,
+      { method, headers: headers(pat), body: JSON.stringify(body) },
+      FETCH_TIMEOUT
+    );
+    if (res.ok) return res;
+    const err = await res.text();
+    if (!isShaConflict(res.status, err)) {
+      throw new Error(`GitHub ${method} error: ${res.status} — ${err}`);
+    }
+    if (attempt >= BRANCH_RACE_BACKOFF_MS.length) throw new VaultConflictError(path);
+    // A conflict on the note itself is final; a branch race is retried.
+    if ((await currentFileSha(url, pat, path)) !== expected) throw new VaultConflictError(path);
+    await raceSleep(raceDelay(attempt));
+  }
+}
+
+export interface GithubWriteOptions {
+  /** WRT-04: the commit author (the committer stays the token owner). */
+  author?: { name: string; email: string } | undefined;
+  /** WRT-03: create only — refused (`VaultConflictError`) when the file exists. */
+  createOnly?: boolean | undefined;
+}
+
 export async function vaultWrite(
   path: string,
   content: string,
   message?: string,
-  knownSha?: string
+  knownSha?: string,
+  opts: GithubWriteOptions = {}
 ): Promise<{ path: string; sha: string; created: boolean }> {
   validateVaultWritePath(path);
   const t = getConfig();
   const { pat, repo } = t;
   const url = `${GITHUB_API}/repos/${repo}/contents/${encodeURIPath(toRepoPath(t, path))}`;
 
-  // Use known SHA if provided, otherwise fetch
-  let existingSha = knownSha;
-  if (!existingSha) {
+  // Use known SHA if provided, otherwise fetch (never for a create-only write).
+  let existingSha = opts.createOnly ? undefined : knownSha;
+  if (!existingSha && !opts.createOnly) {
     const getRes = await fetchWithTimeout(url, { headers: headers(pat) }, FETCH_TIMEOUT);
     if (getRes.ok) {
       const existing = (await getRes.json()) as GitHubContentResponse;
@@ -255,29 +324,16 @@ export async function vaultWrite(
     }
   }
 
-  const body: Record<string, string> = {
+  const body: Record<string, unknown> = {
     message: message || "Update via Doggybrain",
     content: Buffer.from(content, "utf-8").toString("base64"),
   };
   if (existingSha) {
     body.sha = existingSha;
   }
+  if (opts.author) body.author = opts.author;
 
-  const putRes = await fetchWithTimeout(
-    url,
-    {
-      method: "PUT",
-      headers: headers(pat),
-      body: JSON.stringify(body),
-    },
-    FETCH_TIMEOUT
-  );
-
-  if (!putRes.ok) {
-    const err = await putRes.text();
-    if (isShaConflict(putRes.status, err)) throw new VaultConflictError(path);
-    throw new Error(`GitHub PUT error: ${putRes.status} — ${err}`);
-  }
+  const putRes = await sendWithBranchRetry(url, pat, path, "PUT", body, existingSha ?? null);
 
   const result = await putRes.json();
   return {
@@ -292,7 +348,8 @@ export async function vaultWrite(
 export async function vaultDelete(
   path: string,
   message?: string,
-  knownSha?: string
+  knownSha?: string,
+  opts: GithubWriteOptions = {}
 ): Promise<{ path: string }> {
   validateVaultWritePath(path);
   const t = getConfig();
@@ -313,24 +370,18 @@ export async function vaultDelete(
     sha = existing.sha;
   }
 
-  const delRes = await fetchWithTimeout(
+  await sendWithBranchRetry(
     url,
+    pat,
+    path,
+    "DELETE",
     {
-      method: "DELETE",
-      headers: headers(pat),
-      body: JSON.stringify({
-        message: message || `Delete ${path} via Doggybrain`,
-        sha,
-      }),
+      message: message || `Delete ${path} via Doggybrain`,
+      sha,
+      ...(opts.author ? { author: opts.author } : {}),
     },
-    FETCH_TIMEOUT
+    sha
   );
-
-  if (!delRes.ok) {
-    const err = await delRes.text();
-    if (isShaConflict(delRes.status, err)) throw new VaultConflictError(path);
-    throw new Error(`GitHub DELETE error: ${delRes.status} — ${err}`);
-  }
 
   return { path };
 }
@@ -781,6 +832,8 @@ export async function checkVaultHealth(): Promise<{
   patValid: boolean;
   repoAccessible: boolean;
   rateLimit: { remaining: number; limit: number; reset: string };
+  /** Vault spec WRT-06: the repository's visibility (null when GitHub did not say). */
+  private?: boolean | null;
   error?: string;
 }> {
   const { pat, repo } = getConfig();
@@ -809,7 +862,9 @@ export async function checkVaultHealth(): Promise<{
     };
   }
 
-  return { ok: true, patValid: true, repoAccessible: true, rateLimit };
+  const data = (await res.json().catch(() => null)) as _GitHubRepoResponse | null;
+  const isPrivate = typeof data?.private === "boolean" ? data.private : null;
+  return { ok: true, patValid: true, repoAccessible: true, rateLimit, private: isPrivate };
 }
 
 // --- Helpers ---

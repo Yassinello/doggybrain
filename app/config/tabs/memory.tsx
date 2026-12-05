@@ -5,6 +5,7 @@ import { formatRelativeTime } from "@/core/relative-time";
 import { MemorySearchSection } from "./memory-search";
 import { MemoryStorageSection } from "./memory-storage";
 import { VaultFoldersSection } from "./memory-layout";
+import { VaultWritesSection } from "./memory-writes";
 import { useVaultLayout } from "./use-vault-layout";
 
 /**
@@ -675,6 +676,8 @@ export function MemoryTab() {
         ) : section === "storage" ? (
           <div className="space-y-6">
             <MemoryStorageSection />
+            {/* Vault spec lot A (WRT-01, WRT-06): Memory → Storage → Writes. */}
+            <VaultWritesSection />
             {/* Vault spec lot C (LAY-07): Memory → Storage → Folders. */}
             <VaultFoldersSection />
           </div>

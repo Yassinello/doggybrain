@@ -1,6 +1,7 @@
 import { z } from "zod";
 import yaml from "js-yaml";
 import { getCallerVaultBackend } from "../lib/scoped";
+import { writeConflictResult } from "../lib/concurrency";
 import { withMarkdownExtension } from "../lib/paths";
 import { getConfig } from "@/core/config-facade";
 import { isInstanceUrl } from "@/core/instance-origins";
@@ -190,9 +191,18 @@ export async function handleSaveArticle(params: {
     .trimEnd();
   const fullContent = `---\n${yamlStr}\n---\n\n${markdown}`;
 
-  const result = await getCallerVaultBackend().write(path, fullContent, {
-    message: `Save article: ${slug} via Doggybrain`,
-  });
+  let result;
+  try {
+    result = await getCallerVaultBackend().write(path, fullContent, {
+      tool: "save_article",
+      ownerMessage: `Save article: ${slug} via Doggybrain`,
+    });
+  } catch (err) {
+    // Lot A (WRT-01): a note already at this path that this client has not read.
+    const refused = writeConflictResult(err);
+    if (refused) return refused;
+    throw err;
+  }
 
   return {
     content: [
