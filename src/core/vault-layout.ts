@@ -430,26 +430,63 @@ export function layoutMappings(
   return out;
 }
 
-/** Where `path` goes under `mappings` (null when no mapping covers it). */
+/**
+ * `path` starts with the folder `prefix`, ignoring case (the reserved folders
+ * are matched case-insensitively, so their moves are too).
+ */
+function startsWithFolder(path: string, prefix: string): boolean {
+  return path.toLowerCase().startsWith(prefix.toLowerCase());
+}
+
+/** Where `path` goes under `mappings` (null when no mapping covers it), ignoring case. */
 export function mapPath(path: string, mappings: readonly LayoutMapping[]): string | null {
   for (const m of mappings) {
     if (m.kind === "file") {
-      if (path === m.from) return m.to;
-      if (`${path}.md` === m.from) return m.to.replace(/\.md$/, "");
+      const p = path.toLowerCase();
+      const from = m.from.toLowerCase();
+      if (p === from) return m.to;
+      if (`${p}.md` === from) return m.to.replace(/\.md$/, "");
       continue;
     }
-    if (path.startsWith(m.from)) return `${m.to}${path.slice(m.from.length)}`;
+    // The rest of the path keeps its own case.
+    if (startsWithFolder(path, m.from)) return `${m.to}${path.slice(m.from.length)}`;
   }
   return null;
 }
 
-/** A zone folder (trailing slash) under the new layout: prefix rewritten, else unchanged. */
+/** A zone folder (trailing slash) under the new layout: prefix rewritten (any case), else unchanged. */
 export function mapZoneFolder(folder: string, mappings: readonly LayoutMapping[]): string {
   for (const m of mappings) {
     if (m.kind !== "folder") continue;
-    if (folder.startsWith(m.from)) return `${m.to}${folder.slice(m.from.length)}`;
+    if (startsWithFolder(folder, m.from)) return `${m.to}${folder.slice(m.from.length)}`;
   }
   return folder;
+}
+
+/**
+ * Mappings chained or swapped (one's destination inside another's source,
+ * or the reverse): the order of the moves would decide where a note lands,
+ * so such a reorganisation is refused (do it in two steps).
+ */
+export function chainedMappings(mappings: readonly LayoutMapping[]): LayoutMapping[] {
+  const overlap = (a: LayoutMapping, b: LayoutMapping) => {
+    const x = a.to.toLowerCase();
+    const y = b.from.toLowerCase();
+    if (a.kind === "folder" && b.kind === "folder") return x.startsWith(y) || y.startsWith(x);
+    if (a.kind === "folder") return y.startsWith(x);
+    if (b.kind === "folder") return x.startsWith(y);
+    return x === y;
+  };
+  const out = new Set<LayoutMapping>();
+  for (const a of mappings) {
+    for (const b of mappings) {
+      if (a !== b && overlap(a, b)) {
+        out.add(a);
+        out.add(b);
+      }
+    }
+  }
+  return [...out];
 }
 
 /** The layout with `systemDir` changed and every derived field following it. */

@@ -34,6 +34,10 @@ import { __resetVaultLayoutSnapshotForTests, getVaultLayout } from "@/core/vault
 import { resetInstanceConfigCache } from "@/core/config";
 import { createBrainProfile, getBrainProfile } from "@/core/brain-profiles";
 import { DEFAULT_LAYOUT, deriveLayout } from "@/core/vault-layout";
+import { seedNewVaultLayout, getVaultLayoutState, zoneLayoutsOf } from "@/core/vault-layout-store";
+import { isReservedForAssist } from "@/core/vault-zones";
+import { ensureLayoutMatchesStorage } from "@/connectors/vault/lib/layout-admin";
+import { createManagedDevice } from "@/core/devices";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = Record<string, any>;
@@ -170,5 +174,75 @@ describe("/api/admin/vault/layout", () => {
     expect(start.status).toBe(400);
     expect(start.data.error).toBe("conflicts");
     expect((await getVaultLayout()).systemDir).toBe("");
+  });
+});
+
+describe("/api/admin/vault/layout — review fixes", () => {
+  it("4. a _brain/ instance whose storage holds the classic folders: the layout follows the storage", async () => {
+    await seedNewVaultLayout(null);
+    expect((await getVaultLayout()).systemDir).toBe("_brain/");
+    await kvVaultBackend.write("Memory/lea.md", "# Léa\n- [pref] tea");
+    await kvVaultBackend.write("System/context.md", "# Me");
+    const d = await get();
+    expect(d.layout.memoryDir).toBe("Memory/");
+    expect(d.notice).toMatch(/classic folders/);
+    // Checked once per storage: the owner's later choice is not undone.
+    expect(await ensureLayoutMatchesStorage()).toBeNull();
+  });
+
+  it("4. both layouts in the storage: both stay protected until the owner keeps one", async () => {
+    await seedNewVaultLayout(null);
+    await kvVaultBackend.write("Memory/old.md", "old");
+    await kvVaultBackend.write("_brain/memory/new.md", "new");
+    const d = await get();
+    expect(d.layout.systemDir).toBe("_brain/");
+    expect(d.also.memoryDir).toBe("Memory/");
+    const layouts = zoneLayoutsOf(await getVaultLayoutState());
+    expect(isReservedForAssist("Memory/old.md", layouts)).toBe(true);
+    const kept = await post({ action: "keep-other" });
+    expect(kept.data.also).toBeNull();
+    expect(isReservedForAssist("Memory/old.md", zoneLayoutsOf(await getVaultLayoutState()))).toBe(
+      false
+    );
+  });
+
+  it("6. a read zone that would contain the new memory folder: listed, and start needs a confirmation", async () => {
+    await kvVaultBackend.write("Memory/a.md", "a");
+    await createManagedDevice({ label: "Reader", access: "read", vaultRead: ["System/"] });
+    const plan = await post({ action: "plan", layout: deriveLayout("System/") });
+    expect(plan.data.job.report.exposures).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "Reader", folder: "System/", exposes: "System/memory/" }),
+      ])
+    );
+    const refused = await post({ action: "start" });
+    expect(refused.status).toBe(400);
+    expect(refused.data.error).toBe("exposures");
+    expect((await getVaultLayout()).systemDir).toBe("");
+    let r = await post({ action: "start", confirmExposures: true });
+    for (let i = 0; i < 10 && r.data.job.phase !== "done"; i++) r = await post({ action: "step" });
+    expect((await getVaultLayout()).systemDir).toBe("System/");
+  });
+
+  it("7. undo-plan respects KEBAB_VAULT_SYSTEM_DIR like plan and save", async () => {
+    await kvVaultBackend.write("Memory/a.md", "a");
+    await post({ action: "plan", layout: deriveLayout("_brain/") });
+    let r = await post({ action: "start" });
+    for (let i = 0; i < 10 && r.data.job.phase !== "done"; i++) r = await post({ action: "step" });
+    process.env.KEBAB_VAULT_SYSTEM_DIR = "_brain/";
+    const undo = await post({ action: "undo-plan" });
+    expect(undo.status).toBe(400);
+    expect(undo.data.error).toBe("env_override");
+  });
+
+  it("8. saving the daily folder while a plan is ready drops that plan (it would revert it)", async () => {
+    await kvVaultBackend.write("Memory/a.md", "a");
+    await post({ action: "plan", layout: deriveLayout("_brain/") });
+    const saved = await post({ action: "save", layout: { dailyDir: "Journal/" } });
+    expect(saved.status).toBe(200);
+    expect(saved.data.job).toBeNull();
+    const start = await post({ action: "start" });
+    expect(start.status).toBe(400);
+    expect((await getVaultLayout()).dailyDir).toBe("Journal/");
   });
 });

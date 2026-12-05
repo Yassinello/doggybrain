@@ -33,6 +33,8 @@ While the owner reorganises the vault (it takes a few minutes; on GitHub one com
 - `my_context_update` (About you stored in the vault) answers `{"error": "reorganizing", …}`;
 - `vault_write`, `vault_append`, `vault_move`, `vault_delete` and `save_article` under a folder being moved (the old or the new memory folder, agents folder, profile note) are refused with "reorganization in progress, try again in a minute".
 
+A `.dbrain` import is refused for the same time.
+
 **Conduct**: wait a minute and try again; do not write the note elsewhere instead. Writes outside the moving folders (your own work folder outside the agents folder, the user's notes) are not affected.
 
 ### After a reorganisation

@@ -69,6 +69,14 @@ interface LayoutJob {
     zones: ZoneRewrite[];
     contextSetting: { from: string; to: string } | null;
     skills: Array<{ id: string; name: string; cites: string[] }>;
+    exposures?: Array<{
+      kind: "profile" | "client";
+      id: string;
+      name: string;
+      field: "vaultWrite" | "vaultRead";
+      folder: string;
+      exposes: string;
+    }>;
     warnings: string[];
   };
   items: number;
@@ -77,6 +85,7 @@ interface LayoutJob {
   batches: number;
   progress: { moved: number; already: number; failed: number };
   failures: Array<{ path: string; error: string }>;
+  retry?: Array<{ f: string; t: string }>;
   finishedAt: string | null;
   error: string | null;
 }
@@ -90,6 +99,8 @@ interface LayoutState {
   storage: "kv" | "github" | "drive";
   job: LayoutJob | null;
   undo: { from: VaultLayout; to: VaultLayout; finishedAt: string } | null;
+  also?: VaultLayout | null;
+  notice?: string | null;
 }
 
 async function call<T>(body?: unknown): Promise<T> {
@@ -349,6 +360,7 @@ export function VaultFoldersSection() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [more, setMore] = useState(false);
+  const [confirmExposures, setConfirmExposures] = useState(false);
   const running = useRef(false);
   const mounted = useRef(true);
   const base = useId();
@@ -461,7 +473,7 @@ export function VaultFoldersSection() {
         await load();
         return;
       }
-      if (action === "close") {
+      if (action === "close" || action === "keep-other") {
         await load();
         return;
       }
@@ -511,6 +523,26 @@ export function VaultFoldersSection() {
         folders, About you) and where today&apos;s notes and saved articles go. Every AI client,
         skill and permission follows these folders.
       </p>
+
+      {state.notice && (
+        <div
+          className="rounded-md border border-orange-dark/40 p-3 text-sm space-y-2"
+          role="status"
+          data-testid="layout-notice"
+        >
+          <p>{state.notice}</p>
+          {state.also && (
+            <button
+              type="button"
+              className={BTN}
+              disabled={off}
+              onClick={() => void act("keep-other")}
+            >
+              Keep {state.also.systemDir || "the classic folders"} as ordinary notes
+            </button>
+          )}
+        </div>
+      )}
 
       {error && (
         <p className="text-xs text-red" role="alert">
@@ -742,12 +774,49 @@ export function VaultFoldersSection() {
               : "Plan (nothing moved yet)"}
           </h3>
           <Plan job={job} />
+          {(job.report.exposures?.length ?? 0) > 0 && (
+            <div
+              className="rounded-md border border-red/40 p-3 text-sm space-y-2"
+              data-testid="layout-exposures"
+            >
+              <p className="font-semibold text-red">
+                These folders would contain a reserved folder of the new layout: the client could
+                read your memory or another agent&apos;s notes by path.
+              </p>
+              <ul className="list-disc pl-5 text-xs space-y-0.5">
+                {job.report.exposures!.map((x) => (
+                  <li key={`${x.kind}-${x.id}-${x.field}-${x.folder}`} className="break-words">
+                    {x.kind === "profile" ? "Profile" : "Client"} “{x.name}” (
+                    {x.field === "vaultWrite" ? "writes" : "reads"}):{" "}
+                    <code className="font-mono">{x.folder}</code> contains{" "}
+                    <code className="font-mono">{x.exposes}</code>
+                  </li>
+                ))}
+              </ul>
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={confirmExposures}
+                  onChange={(e) => setConfirmExposures(e.target.checked)}
+                />
+                <span>
+                  I understand (or narrow these folders in Profiles first, then check the plan
+                  again)
+                </span>
+              </label>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               className={BTN_PRIMARY}
-              disabled={off || job.report.conflicts.length > 0}
-              onClick={() => void act("start")}
+              disabled={
+                off ||
+                job.report.conflicts.length > 0 ||
+                ((job.report.exposures?.length ?? 0) > 0 && !confirmExposures)
+              }
+              onClick={() => void act("start", { confirmExposures })}
             >
               {busy === "start" ? "Starting…" : job.kind === "rollback" ? "Undo" : "Reorganize"}
             </button>
@@ -776,6 +845,16 @@ export function VaultFoldersSection() {
               >
                 Continue
               </button>
+              {(job.retry?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className={BTN}
+                  disabled={busy !== null}
+                  onClick={() => void act("skip-failed")}
+                >
+                  Skip {plural(job.retry!.length, "note")} (leave where they are)
+                </button>
+              )}
               {job.kind !== "cancel" && (
                 <button
                   type="button"

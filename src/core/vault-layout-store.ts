@@ -38,6 +38,13 @@ import {
 export const LAYOUT_JOB_KEY = "vlayout:job";
 /** The last finished reorganisation, for "Undo" (30 days; agent state). */
 export const LAST_LAYOUT_MOVE_KEY = "vlayout:last";
+/**
+ * A second layout whose folders stay reserved and hidden too: set when the
+ * storage now in use holds the folders of another layout as well as this
+ * one's (`layout-admin.ts` `ensureLayoutMatchesStorage`), until the owner
+ * chooses on the Folders screen.
+ */
+export const ALSO_RESERVED_KEY = "vlayout:also";
 
 /** What the rest of the server needs to know of a running reorganisation. */
 export interface ReorganizingState {
@@ -50,6 +57,8 @@ export interface VaultLayoutState {
   layout: VaultLayout;
   /** Set while notes are being moved (phases `move` and `switch`). */
   reorganizing: ReorganizingState | null;
+  /** Another layout found in the storage, protected too until the owner chooses. */
+  also?: VaultLayout | null;
 }
 
 /** Job phases during which the layout is changing (spec §3.3 "migrating"). */
@@ -86,9 +95,25 @@ export function currentVaultLayout(): VaultLayout {
   return snapshots.get(tenantKey())?.state.layout ?? envLayout();
 }
 
-/** The layouts whose reserved and agents folders apply now (two during a reorganisation). */
+/**
+ * The layouts whose reserved and agents folders apply now: the layout, and
+ * during a reorganisation both ends of it (a cancel moves from the new
+ * folders back to the old ones: both stay protected), and a layout found
+ * in the storage that the owner did not resolve yet.
+ */
 export function zoneLayoutsOf(state: VaultLayoutState): VaultLayout[] {
-  return state.reorganizing ? [state.layout, state.reorganizing.to] : [state.layout];
+  const out = [state.layout];
+  if (state.reorganizing) out.push(state.reorganizing.from, state.reorganizing.to);
+  if (state.also) out.push(state.also);
+  return out.filter(
+    (l, i) =>
+      out.findIndex(
+        (x) =>
+          x.memoryDir === l.memoryDir &&
+          x.agentsDir === l.agentsDir &&
+          x.contextPath === l.contextPath
+      ) === i
+  );
 }
 
 /** `zoneLayoutsOf` of the snapshot (rule 8 listings). */
@@ -114,6 +139,16 @@ function parseReorganizing(raw: string | null): ReorganizingState | null {
   }
 }
 
+function parseAlso(raw: string | null): VaultLayout | null {
+  if (!raw) return null;
+  try {
+    const l = JSON.parse(raw) as VaultLayout;
+    return typeof l.memoryDir === "string" && typeof l.agentsDir === "string" ? l : null;
+  } catch {
+    return null;
+  }
+}
+
 // ── Reads ─────────────────────────────────────────────────────────────
 
 /** LAY-01 — the tenant's vault layout, read from its configuration (fresh). */
@@ -132,29 +167,37 @@ export async function getVaultLayoutState(
     cfg.vaultLayout ??
     resolveLayout(null, { systemDir: systemDirFromEnv(), contextPath: cfg.contextPath || null });
   let reorganizing: ReorganizingState | null = null;
+  let also: VaultLayout | null = null;
   try {
     const kv = kvFor(tenantId);
-    reorganizing = parseReorganizing(await kv.get(LAYOUT_JOB_KEY));
+    const [job, alsoRaw] = await Promise.all([kv.get(LAYOUT_JOB_KEY), kv.get(ALSO_RESERVED_KEY)]);
+    reorganizing = parseReorganizing(job);
+    also = parseAlso(alsoRaw);
   } catch {
     // silent-swallow-ok: no KV, no reorganisation (it runs from KV)
   }
-  const state: VaultLayoutState = { layout, reorganizing };
+  const state: VaultLayoutState = { layout, reorganizing, ...(also ? { also } : {}) };
   const key = tenantKey(tenantId);
   const prev = snapshots.get(key);
   snapshots.set(key, { rev: prev?.rev ?? null, at: Date.now(), state });
   return state;
 }
 
-/** The transport's refresh: reload when the config revision moved or after a minute. */
-export async function refreshVaultLayout(rev: string | null = null): Promise<void> {
+/**
+ * The transport's refresh: reload when the config revision moved or after a
+ * minute. True when it reloaded (the caller then checks the storage).
+ */
+export async function refreshVaultLayout(rev: string | null = null): Promise<boolean> {
   const key = tenantKey();
   const cur = snapshots.get(key);
-  if (cur && cur.rev === rev && Date.now() - cur.at < MAX_AGE_MS) return;
+  if (cur && cur.rev === rev && Date.now() - cur.at < MAX_AGE_MS) return false;
   try {
     const state = await getVaultLayoutState();
     snapshots.set(key, { rev, at: Date.now(), state });
+    return true;
   } catch {
     // silent-swallow-ok: the previous snapshot (or the environment) keeps serving
+    return false;
   }
 }
 

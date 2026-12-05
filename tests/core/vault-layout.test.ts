@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   BRAIN_SYSTEM_DIR,
+  chainedMappings,
   DEFAULT_LAYOUT,
   deriveLayout,
   hasLayoutVars,
@@ -182,6 +183,28 @@ describe("LAY-05 — mappings between two layouts", () => {
     expect(mapPath("Inbox/2026-12-01.md", m)).toBeNull();
     expect(mapZoneFolder("Agents/cos/", m)).toBe("_brain/agents/cos/");
     expect(mapZoneFolder("Captain/", m)).toBe("Captain/");
+  });
+
+  it("review 8 — paths and zones are mapped whatever their case (the memory zone ignores case)", () => {
+    const m = layoutMappings(DEFAULT_LAYOUT, BRAIN);
+    expect(mapPath("memory/Léa.md", m)).toBe("_brain/memory/Léa.md");
+    expect(mapPath("MEMORY/x.md", m)).toBe("_brain/memory/x.md");
+    expect(mapPath("system/CONTEXT.md", m)).toBe("_brain/context.md");
+    expect(mapZoneFolder("agents/cos/", m)).toBe("_brain/agents/cos/");
+  });
+
+  it("review 8 — chained or swapped mappings are detected", () => {
+    const swap = layoutMappings(DEFAULT_LAYOUT, {
+      ...DEFAULT_LAYOUT,
+      memoryDir: "Agents/",
+      agentsDir: "Bots/",
+    });
+    expect(
+      chainedMappings(swap)
+        .map((x) => x.what)
+        .sort()
+    ).toEqual(["agents", "memory"]);
+    expect(chainedMappings(layoutMappings(DEFAULT_LAYOUT, BRAIN))).toEqual([]);
   });
 });
 

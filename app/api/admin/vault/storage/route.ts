@@ -77,6 +77,7 @@ import {
   StorageMoveError,
 } from "@/connectors/vault/lib/storage-move";
 import { saveDashboardCredentials } from "@/connectors/vault/lib/search/credentials";
+import { ensureLayoutMatchesStorage } from "@/connectors/vault/lib/layout-admin";
 
 export const maxDuration = 60;
 
@@ -144,7 +145,18 @@ async function getHandler(): Promise<Response> {
   }
 }
 
+/**
+ * Vault spec lot C (review): after a storage change, the vault layout is
+ * checked against the folders the new storage holds (a classic repository
+ * connected to a `_brain/` instance keeps its protections).
+ */
 async function postHandler(ctx: PipelineContext): Promise<Response> {
+  const res = await storagePostHandler(ctx);
+  if (res.ok) await ensureLayoutMatchesStorage();
+  return res;
+}
+
+async function storagePostHandler(ctx: PipelineContext): Promise<Response> {
   let body: Record<string, unknown>;
   try {
     body = (await ctx.request.json()) as Record<string, unknown>;

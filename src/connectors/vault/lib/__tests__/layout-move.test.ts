@@ -31,6 +31,8 @@ import {
   LayoutMoveError,
   type LayoutMoveDeps,
   type LayoutMoveJob,
+  skipFailedLayoutMoves,
+  type ZoneExposure,
   type ZoneRewrite,
 } from "../layout-move";
 import { makeMemoryKV } from "./memory-kv";
@@ -51,6 +53,7 @@ let layout: VaultLayout;
 let contextSetting: string | null;
 let zones: Record<string, string[]>;
 let indexed: Array<{ from: string; to: string }>;
+let exposures: ZoneExposure[];
 
 function deps(): LayoutMoveDeps {
   return {
@@ -84,6 +87,7 @@ function deps(): LayoutMoveDeps {
       }
       return out;
     },
+    exposures: async () => exposures,
     skillsCiting: async (folders) =>
       folders.includes("Inbox/")
         ? [{ id: "old_remember", name: "Old remember", cites: ["Inbox/"] }]
@@ -105,6 +109,7 @@ beforeEach(() => {
   contextSetting = null;
   zones = { captain: ["Captain/"], cos: ["Agents/cos/"] };
   indexed = [];
+  exposures = [];
   backends = {
     kv: createKvVaultBackend(() => vaultKv),
     github: createGithubVaultBackend(() => ({
@@ -415,7 +420,8 @@ describe("LAY-05 — KV and Drive: one move at a time, resumable", () => {
     await startLayoutMove(deps(), { maxItems: 4 });
     const back = await cancelLayoutMove(deps());
     expect(back?.kind).toBe("cancel");
-    expect(back?.items).toBe(4);
+    // Every planned move goes back (those never made read as already in place).
+    expect(back?.items).toBe(6);
     await runToEnd(back!);
     const paths = (await v.tree()).map((f) => f.path).sort();
     expect(paths).toEqual(Array.from({ length: 6 }, (_, i) => `Memory/s${i}.md`));
@@ -449,5 +455,183 @@ describe("LAY-05 — KV and Drive: one move at a time, resumable", () => {
     await runToEnd(await startLayoutMove(deps()));
     expect((await backends.kv.read("Journal/2026-12-01.md")).content).toBe("day");
     expect(layout.dailyDir).toBe("Journal/");
+  });
+});
+
+describe("review — a move never leaves notes unprotected", () => {
+  it("1. KV: a failed move is retried before the switch, never skipped silently", async () => {
+    storage = "kv";
+    const v = backends.kv;
+    for (let i = 0; i < 6; i++) await v.write(`Memory/s${i}.md`, `fact ${i}`);
+    let failures = 2;
+    const realMove = v.move.bind(v);
+    v.move = async (from, to, opts) => {
+      if (from === "Memory/s3.md" && failures-- > 0) throw new Error("KV blip");
+      return realMove(from, to, opts);
+    };
+    await planLayoutMove(deps(), { to: BRAIN });
+    await expect(startLayoutMove(deps())).rejects.toThrow(/could not be moved/);
+    let job = (await readLayoutMoveJob(jobKv as KVStore))!;
+    expect(job.phase).toBe("move");
+    expect(job.progress.failed).toBe(1);
+    expect(layout).toEqual(DEFAULT_LAYOUT);
+    // Still failing on the retry: the switch waits.
+    await expect(stepLayoutMove(deps())).rejects.toThrow(/could not be moved/);
+    expect(layout).toEqual(DEFAULT_LAYOUT);
+    // It works now: moved, then the switch.
+    job = (await stepLayoutMove(deps()))!;
+    expect(job.phase).toBe("done");
+    expect((await v.read("_brain/memory/s3.md")).content).toBe("fact 3");
+    expect((await v.tree()).some((f) => f.path.startsWith("Memory/"))).toBe(false);
+  });
+
+  it("1. KV: the owner may skip a note that cannot move; it is reported, then the switch", async () => {
+    storage = "kv";
+    const v = backends.kv;
+    await v.write("Memory/a.md", "a");
+    await v.write("Memory/stuck.md", "stuck");
+    const realMove = v.move.bind(v);
+    v.move = async (from, to, opts) => {
+      if (from === "Memory/stuck.md") throw new Error("refused");
+      return realMove(from, to, opts);
+    };
+    await planLayoutMove(deps(), { to: BRAIN });
+    await expect(startLayoutMove(deps())).rejects.toThrow(/could not be moved/);
+    const skipped = await skipFailedLayoutMoves(deps());
+    expect(skipped.report.warnings.join(" ")).toContain("Memory/stuck.md");
+    const done = await runToEnd(skipped);
+    expect(done.phase).toBe("done");
+    expect(layout.systemDir).toBe("_brain/");
+    expect((await v.read("Memory/stuck.md")).content).toBe("stuck");
+  });
+
+  it("1. KV: a copy whose original could not be removed is finished on the retry (no duplicate)", async () => {
+    storage = "kv";
+    const v = backends.kv;
+    await v.write("Memory/a.md", "a");
+    const realDelete = v.delete.bind(v);
+    let once = true;
+    const realMove = v.move.bind(v);
+    v.move = async (from, to, opts) => {
+      if (once) {
+        once = false;
+        await v.write(to, (await v.read(from)).content);
+        return { from, to, deleteError: "delete failed" };
+      }
+      return realMove(from, to, opts);
+    };
+    await planLayoutMove(deps(), { to: BRAIN });
+    await expect(startLayoutMove(deps())).rejects.toThrow(/could not be moved/);
+    v.delete = realDelete;
+    const job = (await stepLayoutMove(deps()))!;
+    expect(job.phase).toBe("done");
+    expect((await v.tree()).map((f) => f.path)).toEqual(["_brain/memory/a.md"]);
+  });
+
+  it("2. notes arriving after the plan (before start, and during the move) move before the switch", async () => {
+    storage = "kv";
+    const v = backends.kv;
+    for (let i = 0; i < 6; i++) await v.write(`Memory/s${i}.md`, `fact ${i}`);
+    await planLayoutMove(deps(), { to: BRAIN });
+    await v.write("Memory/after-plan.md", "written between plan and start");
+    let job = await startLayoutMove(deps(), { maxItems: 4 });
+    expect(job.report.moves).toBe(7);
+    await v.write("Agents/cos/obsidian.md", "pushed during the move");
+    job = await runToEnd(job);
+    expect(job.phase).toBe("done");
+    const paths = (await v.tree()).map((f) => f.path);
+    expect(paths).toContain("_brain/memory/after-plan.md");
+    expect(paths).toContain("_brain/agents/cos/obsidian.md");
+    expect(paths.some((p) => p.startsWith("Memory/") || p.startsWith("Agents/"))).toBe(false);
+  });
+
+  it("2. GitHub: a note pushed during the move is swept into the last commit", async () => {
+    seedGithub({ "Memory/a.md": "a", "Memory/b.md": "b" });
+    await planLayoutMove(deps(), { to: BRAIN });
+    let pushed = false;
+    gh.onRequest = (call) => {
+      if (!pushed && call.method === "PATCH") {
+        pushed = true;
+        gh.edit(REPO, { "vault/Memory/late.md": "late" }, "obsidian");
+      }
+    };
+    let job = await startLayoutMove(deps());
+    job = await runToEnd(job);
+    expect(job.phase).toBe("done");
+    expect(repoFiles()["vault/_brain/memory/late.md"]).toBe("late");
+    expect(Object.keys(repoFiles()).some((p) => p.startsWith("vault/Memory/"))).toBe(false);
+  });
+
+  it("3. cancel after a commit whose job was never saved: every planned move goes back", async () => {
+    seedGithub({ "Memory/a.md": "a", "Memory/b.md": "b", "Agents/cos/s.md": "s" });
+    await planLayoutMove(deps(), { to: BRAIN });
+    // The job starts, the first batch lands on GitHub, then the step is killed
+    // before it saved its cursor.
+    const raw = JSON.parse((await (jobKv as KVStore).get(LAYOUT_JOB_KEY))!) as LayoutMoveJob;
+    raw.phase = "move";
+    await (jobKv as KVStore).set(LAYOUT_JOB_KEY, JSON.stringify(raw));
+    await deps().commitMoveSet(
+      [
+        { from: "Memory/a.md", to: "_brain/memory/a.md" },
+        { from: "Memory/b.md", to: "_brain/memory/b.md" },
+      ],
+      "landed"
+    );
+    expect((await readLayoutMoveJob(jobKv as KVStore))!.cursor).toBe(0);
+    const back = await cancelLayoutMove(deps());
+    expect(back!.kind).toBe("cancel");
+    await runToEnd(back!);
+    const files = repoFiles();
+    expect(files["vault/Memory/a.md"]).toBe("a");
+    expect(files["vault/Agents/cos/s.md"]).toBe("s");
+    expect(Object.keys(files).some((p) => p.startsWith("vault/_brain/"))).toBe(false);
+    expect(layout).toEqual(DEFAULT_LAYOUT);
+  });
+
+  it("6. a zone that would contain a reserved folder: start refused until confirmed", async () => {
+    storage = "kv";
+    await backends.kv.write("Memory/a.md", "a");
+    exposures = [
+      {
+        kind: "client",
+        id: "c1",
+        name: "Reader",
+        field: "vaultRead",
+        folder: "System/",
+        exposes: "System/memory/",
+      },
+    ];
+    await planLayoutMove(deps(), { to: deriveLayout("System/") });
+    await expect(startLayoutMove(deps())).rejects.toMatchObject({ code: "exposures" });
+    expect(layout).toEqual(DEFAULT_LAYOUT);
+    const job = await startLayoutMove(deps(), { confirmExposures: true });
+    expect((await runToEnd(job)).phase).toBe("done");
+  });
+
+  it("8. chained or swapped moves are refused", async () => {
+    await expect(
+      planLayoutMove(deps(), {
+        to: { ...DEFAULT_LAYOUT, memoryDir: "Agents/", agentsDir: "Bots/" },
+      })
+    ).rejects.toThrow(/overlap/);
+  });
+
+  it("8. start refuses a plan whose folders changed since, and runs under the lock", async () => {
+    storage = "kv";
+    await backends.kv.write("Memory/a.md", "a");
+    await planLayoutMove(deps(), { to: BRAIN });
+    await (jobKv as KVStore).set("vlayout:lock", "someone");
+    await expect(startLayoutMove(deps())).rejects.toMatchObject({ code: "busy" });
+    await (jobKv as KVStore).delete("vlayout:lock");
+    layout = { ...DEFAULT_LAYOUT, dailyDir: "Journal/" };
+    await expect(startLayoutMove(deps())).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("8. a destination taken in another case is a conflict", async () => {
+    storage = "kv";
+    await backends.kv.write("Memory/a.md", "a");
+    await backends.kv.write("_Brain/Memory/a.md", "other");
+    const plan = await planLayoutMove(deps(), { to: BRAIN });
+    expect(plan.report.conflicts).toHaveLength(1);
   });
 });

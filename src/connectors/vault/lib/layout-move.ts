@@ -34,8 +34,9 @@ import { randomBytes } from "node:crypto";
 import type { KVStore } from "@/core/kv-store";
 import { VaultNotFoundError } from "@/core/connector-errors";
 import { toMsg } from "@/core/error-utils";
-import { LAST_LAYOUT_MOVE_KEY, LAYOUT_JOB_KEY } from "@/core/vault-layout-store";
+import { ALSO_RESERVED_KEY, LAST_LAYOUT_MOVE_KEY, LAYOUT_JOB_KEY } from "@/core/vault-layout-store";
 import {
+  chainedMappings,
   classicLayout,
   layoutMappings,
   mapPath,
@@ -69,6 +70,21 @@ interface Item {
   s?: string;
 }
 
+/**
+ * A client or profile folder that would contain a reserved folder of the new
+ * layout (e.g. a zone `System/` when the system folder becomes `System/`):
+ * that client could then read the memory or other agents' notes by path.
+ */
+export interface ZoneExposure {
+  kind: "profile" | "client";
+  id: string;
+  name: string;
+  field: "vaultWrite" | "vaultRead";
+  folder: string;
+  /** The reserved folder (or profile note) it would contain. */
+  exposes: string;
+}
+
 /** A client or profile zone the switch rewrites. */
 export interface ZoneRewrite {
   kind: "profile" | "client";
@@ -92,6 +108,8 @@ export interface LayoutMoveReport {
   contextSetting: { from: string; to: string } | null;
   /** Installed skills whose text still names a folder that changes. */
   skills: Array<{ id: string; name: string; cites: string[] }>;
+  /** Zones that would contain a reserved folder of the new layout (start needs a confirmation). */
+  exposures: ZoneExposure[];
   warnings: string[];
 }
 
@@ -114,6 +132,12 @@ export interface LayoutMoveJob {
   batches: number;
   progress: { moved: number; already: number; failed: number };
   failures: Array<{ path: string; error: string }>;
+  /** KV / Drive: moves that failed, retried before the switch (never skipped silently). */
+  retry?: Item[];
+  /** Moves the owner chose to leave where they are ("Skip"), out of the final sweep. */
+  skipped?: Item[];
+  /** Final sweeps done (notes that arrived in an old folder after the plan). */
+  sweeps?: number;
   createdAt: string;
   updatedAt: string;
   finishedAt: string | null;
@@ -145,6 +169,12 @@ export interface LayoutMoveDeps {
   setContextPath: (path: string) => Promise<void>;
   /** The zones that start with an old folder (dry), or rewrite them. */
   zones: (mappings: readonly LayoutMapping[], apply: boolean) => Promise<ZoneRewrite[]>;
+  /** Zones of profiles and clients that would contain a reserved folder of `to` (after the rewrite). */
+  exposures: (
+    mappings: readonly LayoutMapping[],
+    from: VaultLayout,
+    to: VaultLayout
+  ) => Promise<ZoneExposure[]>;
   /** Installed skills naming one of `folders`. */
   skillsCiting: (
     folders: string[]
@@ -154,7 +184,15 @@ export interface LayoutMoveDeps {
 
 export class LayoutMoveError extends Error {
   constructor(
-    readonly code: "busy" | "invalid" | "conflicts" | "not_ready" | "no_job" | "no_undo",
+    readonly code:
+      | "busy"
+      | "invalid"
+      | "conflicts"
+      | "not_ready"
+      | "no_job"
+      | "no_undo"
+      | "exposures"
+      | "stale",
     message: string,
     readonly issues: LayoutIssue[] = []
   ) {
@@ -229,6 +267,14 @@ async function readItems(
   return out;
 }
 
+/** Add moves at the end of the job's list (a sweep). */
+async function appendItems(kv: KVStore, job: LayoutMoveJob, more: Item[]): Promise<void> {
+  const all = [...(await readItems(kv, job, 0, job.items)), ...more];
+  await dropItems(kv, job);
+  job.chunks = await writeItems(kv, job.id, all);
+  job.items = all.length;
+}
+
 async function dropItems(kv: KVStore, job: LayoutMoveJob): Promise<void> {
   for (let c = 0; c < job.chunks; c++) await kv.delete(`${ITEMS_PREFIX}${job.id}:${c}`);
 }
@@ -301,9 +347,17 @@ async function buildPlan(
       `A folder cannot move inside itself (${nested.map((m) => `${m.from} → ${m.to}`).join(", ")}): choose a folder outside it.`
     );
   }
+  const chained = chainedMappings(mappings);
+  if (chained.length) {
+    throw new LayoutMoveError(
+      "invalid",
+      `These moves overlap (${chained.map((m) => `${m.from} → ${m.to}`).join(", ")}): one would land where another starts. Reorganize in two steps.`
+    );
+  }
   const storage = deps.storage();
   const tree = mappings.length ? await deps.vault().tree() : [];
-  const present = new Map(tree.map((f) => [f.path, f]));
+  // Destinations compared ignoring case (a case-insensitive checkout would merge them).
+  const present = new Set(tree.map((f) => f.path.toLowerCase()));
   const sources = new Set<string>();
   const items: Item[] = [];
   const conflicts: Array<{ from: string; to: string }> = [];
@@ -323,10 +377,11 @@ async function buildPlan(
     items.push({ f: f.path, t: to, ...(f.sha ? { s: f.sha } : {}) });
   }
   for (const it of items) {
-    // A destination taken by a file that does not itself move away.
-    if (present.has(it.t) && !sources.has(it.t)) conflicts.push({ from: it.f, to: it.t });
+    // Mappings never chain (checked above): a taken destination is a conflict.
+    if (present.has(it.t.toLowerCase())) conflicts.push({ from: it.f, to: it.t });
   }
   const zones = await deps.zones(mappings, false);
+  const exposures = await deps.exposures(mappings, input.from, input.to);
   const contextSetting =
     input.from.contextPath !== input.to.contextPath
       ? { from: input.from.contextPath, to: input.to.contextPath }
@@ -353,6 +408,7 @@ async function buildPlan(
       zones,
       contextSetting,
       skills,
+      exposures,
       // Folders of the classic layout that stay behind (not moved by this plan).
       warnings: otherLayoutWarnings(
         tree.filter((f) => !sources.has(f.path)),
@@ -458,13 +514,25 @@ async function readOrNull(v: VaultBackend, path: string) {
   }
 }
 
-/** KV / Drive: one move; a move already made (source gone, destination there) counts as done. */
+/**
+ * KV / Drive: one move. A move already made (source gone, destination
+ * there) counts as done; a half-made one (the copy is there with the same
+ * content, the original could not be removed) is finished.
+ */
 async function moveOne(vault: VaultBackend, item: Item): Promise<"moved" | "already"> {
   const src = await readOrNull(vault, item.f);
   if (!src) {
     const dst = await readOrNull(vault, item.t);
     if (dst && (!item.s || dst.sha === item.s)) return "already";
     throw new Error("No longer at its place, and not at its destination.");
+  }
+  const half = await readOrNull(vault, item.t);
+  if (half && half.content === src.content) {
+    await vault.delete(item.f, {
+      message: "Doggybrain: reorganize vault layout",
+      expectedVersion: src.sha,
+    });
+    return "moved";
   }
   const r = await vault.move(item.f, item.t, { message: "Doggybrain: reorganize vault layout" });
   if (r.deleteError)
@@ -515,38 +583,139 @@ async function moveStep(
       const width = job.storage === "drive" ? 1 : CONCURRENCY;
       const batch = await readItems(kv, job, job.cursor, Math.min(width, maxItems - handled));
       if (batch.length === 0) break;
-      const outcomes = await Promise.all(
-        batch.map(async (item) => {
-          try {
-            return await moveOne(vault, item);
-          } catch (err) {
-            fail(job, item.f, err);
-            return "failed" as const;
-          }
-        })
-      );
-      for (const o of outcomes) {
-        if (o === "moved") job.progress.moved++;
-        else if (o === "already") job.progress.already++;
-      }
+      const failedBefore = (job.retry ?? []).length;
+      await moveBatch(vault, job, batch);
+      // A failed move is kept for a retry (never left behind): the cursor
+      // only says which moves were tried.
       job.cursor += batch.length;
       handled += batch.length;
       await saveJob(deps, job);
-      if (outcomes.includes("failed")) {
-        // Stop here: the owner looks at what failed, then continues or cancels.
-        throw new Error(
-          `Some notes could not be moved (${job.failures
-            .slice(-3)
-            .map((f) => f.path)
-            .join(", ")}). Fix them, then continue.`
-        );
-      }
+      if ((job.retry ?? []).length > failedBefore) throw failedError(job);
+    }
+    if (job.cursor >= job.items && (job.retry ?? []).length > 0 && now() < deadline) {
+      const again = job.retry!;
+      job.retry = [];
+      await moveBatch(vault, job, again);
+      await saveJob(deps, job);
+      if (job.retry.length > 0) throw failedError(job);
     }
   }
-  if (job.cursor >= job.items) {
+  if (job.cursor >= job.items && (job.retry ?? []).length === 0 && now() < deadline) {
+    // Notes that reached an old folder after the plan (an Obsidian push, a
+    // write before the move started) move too; the switch waits for them.
+    if (await sweep(deps, job)) {
+      await saveJob(deps, job);
+      return;
+    }
     job.phase = "switch";
     await saveJob(deps, job);
   }
+}
+
+/** KV / Drive: a batch of moves; the failed ones go to `job.retry`. */
+async function moveBatch(vault: VaultBackend, job: LayoutMoveJob, batch: Item[]): Promise<void> {
+  const outcomes = await Promise.all(
+    batch.map(async (item) => {
+      try {
+        return await moveOne(vault, item);
+      } catch (err) {
+        fail(job, item.f, err);
+        if (!(job.retry ?? []).some((r) => r.f === item.f)) (job.retry ??= []).push(item);
+        return "failed" as const;
+      }
+    })
+  );
+  for (const o of outcomes) {
+    if (o === "moved") job.progress.moved++;
+    else if (o === "already") job.progress.already++;
+  }
+  job.progress.failed = (job.retry ?? []).length;
+}
+
+function failedError(job: LayoutMoveJob): LayoutMoveError {
+  const paths = (job.retry ?? []).map((i) => i.f);
+  return new LayoutMoveError(
+    "conflicts",
+    `${paths.length} note${paths.length === 1 ? "" : "s"} could not be moved (${paths
+      .slice(0, 3)
+      .join(
+        ", "
+      )}${paths.length > 3 ? "…" : ""}): the folders do not switch until they are. Fix them and continue, or skip them (they stay where they are, as ordinary notes).`
+  );
+}
+
+const MAX_SWEEPS = 5;
+
+/**
+ * Before the switch: list the vault again; any file still under a folder
+ * that moves (it arrived after the plan) is added to the moves. Returns
+ * true when it added some. A destination taken stops the move (resolve,
+ * then continue).
+ */
+async function sweep(deps: LayoutMoveDeps, job: LayoutMoveJob): Promise<boolean> {
+  if (job.mappings.length === 0) return false;
+  const vault = deps.vault();
+  const tree = await vault.tree();
+  const present = new Set(tree.map((f) => f.path.toLowerCase()));
+  const skipped = new Set((job.skipped ?? []).map((i) => i.f));
+  const more: Item[] = [];
+  const taken: string[] = [];
+  for (const f of tree) {
+    if (skipped.has(f.path)) continue;
+    const to = mapPath(f.path, job.mappings);
+    if (to === null) continue;
+    if (present.has(to.toLowerCase())) {
+      // A listing that lags behind a move it already made is not a conflict.
+      if (!(await readOrNull(vault, f.path))) continue;
+      taken.push(`${f.path} → ${to}`);
+      continue;
+    }
+    more.push({ f: f.path, t: to, ...(f.sha ? { s: f.sha } : {}) });
+  }
+  if (taken.length) {
+    throw new LayoutMoveError(
+      "conflicts",
+      `Notes arrived in a folder being moved, and their destination is taken (${taken
+        .slice(0, 3)
+        .join(", ")}): move or rename them, then continue.`
+    );
+  }
+  if (more.length === 0) return false;
+  job.sweeps = (job.sweeps ?? 0) + 1;
+  if (job.sweeps > MAX_SWEEPS) {
+    throw new LayoutMoveError(
+      "busy",
+      "Notes keep arriving in the folders being moved (an AI client or Obsidian is still writing there): stop it, then continue."
+    );
+  }
+  await appendItems(deps.kv(), job, more);
+  job.report.moves += more.length;
+  if (job.storage === "github")
+    job.batches = job.commits.length + Math.ceil((job.items - job.cursor) / GITHUB_BATCH);
+  return true;
+}
+
+/** The owner leaves the notes that could not be moved where they are (explicit). */
+export async function skipFailedLayoutMoves(deps: LayoutMoveDeps): Promise<LayoutMoveJob> {
+  const kv = deps.kv();
+  return withLock(kv, 40_000, async () => {
+    const job = await readLayoutMoveJob(kv);
+    if (!job || job.phase !== "move" || (job.retry ?? []).length === 0) {
+      throw new LayoutMoveError("not_ready", "There is no failed move to skip.");
+    }
+    job.skipped = [...(job.skipped ?? []), ...job.retry!];
+    job.retry = [];
+    job.progress.failed = 0;
+    job.report.warnings.push(
+      `${job.skipped.length} note${job.skipped.length === 1 ? " was" : "s were"} left where ${job.skipped.length === 1 ? "it was" : "they were"} at your request: ${job.skipped
+        .slice(0, 5)
+        .map((i) => i.f)
+        .join(", ")}.`
+    );
+    job.error = null;
+    await saveJob(deps, job);
+    return job;
+  });
 }
 
 async function switchStep(deps: LayoutMoveDeps, job: LayoutMoveJob): Promise<void> {
@@ -557,6 +726,8 @@ async function switchStep(deps: LayoutMoveDeps, job: LayoutMoveJob): Promise<voi
     if (job.report.contextSetting) await deps.setContextPath(job.to.contextPath);
   }
   await deps.saveLayout(job.to);
+  // The owner chose: a second layout kept reserved for the storage is resolved.
+  if (job.kind !== "cancel") await kv.delete(ALSO_RESERVED_KEY);
   const finishedAt = stamp(deps);
   if (job.kind === "reorganize") {
     const last: LastLayoutMove = {
@@ -612,32 +783,76 @@ export async function stepLayoutMove(
   });
 }
 
-/** After the plan: start moving (refused while a destination is taken), then run a first step. */
+function sameFolders(a: VaultLayout, b: VaultLayout): boolean {
+  return (
+    a.systemDir === b.systemDir &&
+    a.memoryDir === b.memoryDir &&
+    a.agentsDir === b.agentsDir &&
+    a.contextPath === b.contextPath &&
+    a.dailyDir === b.dailyDir &&
+    a.articlesDir === b.articlesDir
+  );
+}
+
+/**
+ * After the plan: start moving, then run a first step. Under the lock, the
+ * vault is listed again (notes that arrived since the plan are included) and
+ * the start is refused while a destination is taken, while a profile or
+ * client folder would contain a reserved folder of the new layout (unless
+ * `confirmExposures`), or when the layout or the storage changed since.
+ */
 export async function startLayoutMove(
   deps: LayoutMoveDeps,
-  opts: StepOptions = {}
+  opts: StepOptions & { confirmExposures?: boolean } = {}
 ): Promise<LayoutMoveJob> {
   const kv = deps.kv();
-  const job = await readLayoutMoveJob(kv);
-  if (!job) throw new LayoutMoveError("no_job", "Check the plan first.");
-  if (job.phase !== "ready") {
-    throw new LayoutMoveError("not_ready", "This reorganization has already started.");
-  }
-  if (job.report.conflicts.length > 0) {
-    throw new LayoutMoveError(
-      "conflicts",
-      `${job.report.conflicts.length} destination${job.report.conflicts.length === 1 ? " is" : "s are"} already taken: move or rename those notes, then check the plan again.`
-    );
-  }
-  if (job.storage !== deps.storage()) {
-    throw new LayoutMoveError(
-      "not_ready",
-      "The storage changed since the plan: check the plan again."
-    );
-  }
-  job.phase = job.items === 0 ? "switch" : "move";
-  await saveJob(deps, job);
-  return (await stepLayoutMove(deps, opts)) ?? job;
+  await withLock(kv, opts.budgetMs ?? 40_000, async () => {
+    const job = await readLayoutMoveJob(kv);
+    if (!job) throw new LayoutMoveError("no_job", "Check the plan first.");
+    if (job.phase !== "ready") {
+      throw new LayoutMoveError("not_ready", "This reorganization has already started.");
+    }
+    if (job.storage !== deps.storage()) {
+      throw new LayoutMoveError(
+        "stale",
+        "The storage changed since the plan: check the plan again."
+      );
+    }
+    if (!sameFolders(await deps.currentLayout(), job.from)) {
+      throw new LayoutMoveError(
+        "stale",
+        "The folders changed since the plan: check the plan again."
+      );
+    }
+    // Re-diff: the vault as it is now.
+    const fresh = await buildPlan(deps, {
+      kind: job.kind,
+      from: job.from,
+      to: job.to,
+      options: job.options,
+    });
+    await dropItems(kv, job);
+    const next: LayoutMoveJob = { ...fresh.job, id: job.id, createdAt: job.createdAt };
+    next.chunks = await writeItems(kv, next.id, fresh.items);
+    const conflicts = next.report.conflicts.length;
+    if (conflicts > 0) {
+      await saveJob(deps, next);
+      throw new LayoutMoveError(
+        "conflicts",
+        `${conflicts} destination${conflicts === 1 ? " is" : "s are"} already taken: move or rename those notes, then check the plan again.`
+      );
+    }
+    if (next.report.exposures.length > 0 && opts.confirmExposures !== true) {
+      await saveJob(deps, next);
+      throw new LayoutMoveError(
+        "exposures",
+        `${next.report.exposures.length} profile or client folder${next.report.exposures.length === 1 ? "" : "s"} would contain a reserved folder of the new layout: narrow ${next.report.exposures.length === 1 ? "it" : "them"} first, or confirm.`
+      );
+    }
+    next.phase = next.items === 0 ? "switch" : "move";
+    await saveJob(deps, next);
+  });
+  return (await stepLayoutMove(deps, opts)) ?? (await readLayoutMoveJob(kv))!;
 }
 
 /**
@@ -653,7 +868,7 @@ export async function cancelLayoutMove(deps: LayoutMoveDeps): Promise<LayoutMove
     if (job.phase === "switch") {
       throw new LayoutMoveError("busy", "The switch is happening now: wait a few seconds.");
     }
-    if (job.phase !== "move" || job.cursor === 0 || job.kind === "cancel") {
+    if (job.phase !== "move" || job.kind === "cancel") {
       if (job.phase === "move" && job.kind === "cancel") {
         throw new LayoutMoveError("busy", "The notes are being moved back: let it finish.");
       }
@@ -661,7 +876,10 @@ export async function cancelLayoutMove(deps: LayoutMoveDeps): Promise<LayoutMove
       await kv.delete(LAYOUT_JOB_KEY);
       return null;
     }
-    const done = (await readItems(kv, job, 0, job.cursor)).reverse();
+    // Every planned move goes back, not only those the cursor counted: a
+    // batch whose commit landed just before an interruption is moved back
+    // too (a move never made reads as already in place).
+    const done = (await readItems(kv, job, 0, job.items)).reverse();
     await dropItems(kv, job);
     const back: Item[] = done.map((i) => ({ f: i.t, t: i.f, ...(i.s ? { s: i.s } : {}) }));
     const now = stamp(deps);
@@ -680,6 +898,9 @@ export async function cancelLayoutMove(deps: LayoutMoveDeps): Promise<LayoutMove
       batches: job.storage === "github" ? Math.ceil(back.length / GITHUB_BATCH) : 0,
       progress: { moved: 0, already: 0, failed: 0 },
       failures: [],
+      retry: [],
+      skipped: [],
+      sweeps: 0,
       createdAt: now,
       updatedAt: now,
       finishedAt: null,

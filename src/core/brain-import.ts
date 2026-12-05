@@ -84,12 +84,16 @@ import {
   storageBackend,
 } from "@/connectors/vault/lib/select";
 import { saveDashboardCredentials } from "@/connectors/vault/lib/search/credentials";
-import { getVaultLayout } from "./vault-layout-store";
+import { getVaultLayout, isReorganizing } from "./vault-layout-store";
 import {
   deriveLayout,
   layoutMappings,
   mapPath,
+  LAYOUT_FOLDER_FIELDS,
   mapZoneFolder,
+  parseStoredLayout,
+  resolveLayout,
+  validateLayout,
   VAULT_LAYOUT_KV_KEY,
   type LayoutMapping,
   type VaultLayout,
@@ -533,12 +537,38 @@ function count(r: CategoryReport, s: Status, label: string): void {
   }
 }
 
+/** Vault spec lot C: nothing is imported while the vault is being reorganized. */
+async function refuseWhileReorganizing(): Promise<void> {
+  if (await isReorganizing()) {
+    throw new BrainImportError(
+      "busy",
+      "Your vault is being reorganized (Memory → Storage → Folders): import once it is finished."
+    );
+  }
+}
+
 /** The value a setting takes here (the storage choice follows the notes mode). */
 async function adaptSetting(
   item: BrainItem,
   manifest: BrainManifest,
   kv: KVStore
 ): Promise<BrainItem | null> {
+  if (item.id === VAULT_LAYOUT_KV_KEY) {
+    // LAY-06 (review): a layout from a file is checked like one chosen on the
+    // screen (no dot folder, no nesting…); an invalid one is not written.
+    const raw = item.keys[VAULT_LAYOUT_KV_KEY];
+    const stored = parseStoredLayout(raw);
+    let given: Record<string, unknown> = {};
+    try {
+      given = JSON.parse(raw ?? "{}") as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+    // A field dropped by the parser (a dot folder…) makes the whole layout invalid.
+    const dropped = LAYOUT_FOLDER_FIELDS.some((f) => f in given && !(f in (stored ?? {})));
+    if (!stored || dropped || !validateLayout(resolveLayout(stored)).ok) return null;
+    return { ...item, keys: { [VAULT_LAYOUT_KV_KEY]: JSON.stringify(stored) } };
+  }
   if (item.id === "settings:contextPath" && manifest.notes.mode === "included") {
     // LAY-06: the profile note moves with the layout.
     const value = item.keys["settings:contextPath"];
@@ -938,6 +968,7 @@ export async function startImport(
   opts: { confirmRights?: boolean; confirmStorage?: boolean } = {}
 ): Promise<BrainImportJob> {
   const manifest = validateManifest(manifestRaw);
+  await refuseWhileReorganizing();
   const kv = getContextKVStore();
   const current = await readImportJob(kv);
   if (current && current.phase !== "done") {
@@ -1026,6 +1057,7 @@ export async function applyImportFile(
 ): Promise<BrainImportJob> {
   const kv = getContextKVStore();
   const budgetMs = opts.budgetMs ?? 40_000;
+  await refuseWhileReorganizing();
   return withLock(kv, budgetMs, async () => {
     const job = await readImportJob(kv);
     if (!job || job.phase === "done") {

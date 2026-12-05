@@ -49,7 +49,7 @@ vi.mock("@/core/first-run", () => ({
   isClaimer: async () => false,
 }));
 
-import { buildBrainExport, DATA_FILES } from "@/core/brain-file";
+import { buildBrainExport, DATA_FILES, sha256Hex } from "@/core/brain-file";
 import {
   applyImportFile,
   inspectFile,
@@ -64,7 +64,9 @@ import { getVaultBackend } from "@/connectors/vault/lib/select";
 import { loadMemoryNotes } from "@/connectors/memory/lib/store";
 import { recallFacts } from "@/connectors/memory/lib/recall";
 import { __resetVaultStorageSnapshotForTests } from "@/core/vault-storage";
-import { __resetVaultLayoutSnapshotForTests } from "@/core/vault-layout-store";
+import { __resetVaultLayoutSnapshotForTests, LAYOUT_JOB_KEY } from "@/core/vault-layout-store";
+import { layoutMappings } from "@/core/vault-layout";
+import { strToU8 } from "fflate";
 
 const BRAIN = deriveLayout("_brain/");
 
@@ -149,5 +151,68 @@ describe.each<[string, VaultLayout, VaultLayout]>([
     // The Asks first profile's work folder follows the agents folder.
     const chief = (await listBrainProfiles()).find((p) => p.name === "Chief")!;
     expect(chief.vaultWrite?.[0]?.startsWith(to.agentsDir)).toBe(true);
+  });
+});
+
+describe("LAY-06 review — the layout setting of a file, and imports during a reorganisation", () => {
+  async function referencedFile(layoutValue: string) {
+    await seed(DEFAULT_LAYOUT);
+    const zip = await buildBrainExport({ notes: "include" });
+    const raw = unzipSync(zip);
+    const files: Record<string, string> = {};
+    for (const [p, b] of Object.entries(raw)) files[p] = strFromU8(b);
+    const manifest = JSON.parse(files["manifest.json"]!) as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const settings = JSON.parse(files[DATA_FILES.settings]!) as { items: unknown[] };
+    settings.items.push({
+      id: "settings:vaultLayout",
+      label: "settings:vaultLayout",
+      keys: { "settings:vaultLayout": layoutValue },
+      primary: "settings:vaultLayout",
+    });
+    files[DATA_FILES.settings] = JSON.stringify(settings);
+    manifest.notes = {
+      ...manifest.notes,
+      mode: "referenced",
+      storage: "github",
+      parts: 0,
+      count: 0,
+    };
+    for (const p of Object.keys(manifest.files))
+      if (p.startsWith("notes/part-")) delete manifest.files[p];
+    const bytes = strToU8(files[DATA_FILES.settings]!);
+    manifest.files[DATA_FILES.settings] = { sha256: sha256Hex(bytes), bytes: bytes.length };
+    return { manifest, settings: files[DATA_FILES.settings]! };
+  }
+
+  it("a referenced file's layout is written only when valid (a dot folder is refused)", async () => {
+    const bad = await referencedFile(JSON.stringify({ systemDir: ".brain/" }));
+    use(makeInstance(DEFAULT_LAYOUT));
+    const r = await inspectFile(validateManifest(bad.manifest), DATA_FILES.settings, bad.settings);
+    expect(r.skipped).toBeGreaterThan(0);
+    const good = await referencedFile(JSON.stringify({ systemDir: "_brain/" }));
+    use(makeInstance(DEFAULT_LAYOUT));
+    const ok = await inspectFile(
+      validateManifest(good.manifest),
+      DATA_FILES.settings,
+      good.settings
+    );
+    expect(ok.skipped).toBe(0);
+  });
+
+  it("an import is refused while the vault is being reorganised", async () => {
+    await seed(DEFAULT_LAYOUT);
+    const zip = await buildBrainExport({ notes: "include" });
+    const manifest = JSON.parse(strFromU8(unzipSync(zip)["manifest.json"]!)) as unknown;
+    use(makeInstance(DEFAULT_LAYOUT));
+    await cur.i.kv.set(
+      LAYOUT_JOB_KEY,
+      JSON.stringify({
+        phase: "move",
+        from: DEFAULT_LAYOUT,
+        to: BRAIN,
+        mappings: layoutMappings(DEFAULT_LAYOUT, BRAIN),
+      })
+    );
+    await expect(startImport(manifest, "keep")).rejects.toThrow(/being reorganized/);
   });
 });

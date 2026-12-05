@@ -218,6 +218,75 @@ describe("LAY-07 — Memory → Storage → Folders", () => {
     expect(screen.getByTestId("layout-tree")).toHaveTextContent("_brain/memory/");
   });
 
+  it("review 6 — a folder that would expose the memory: Reorganize needs the confirmation", async () => {
+    const calls = stub((b) =>
+      b?.action === "plan"
+        ? json({
+            ok: true,
+            job: job("ready", {
+              report: {
+                ...job("ready").report,
+                exposures: [
+                  {
+                    kind: "client",
+                    id: "c1",
+                    name: "Reader",
+                    field: "vaultRead",
+                    folder: "_brain/",
+                    exposes: "_brain/memory/",
+                  },
+                ],
+              },
+            }),
+          })
+        : b?.action === "start"
+          ? json({ ok: true, job: job("done", { cursor: 478 }) })
+          : json(state())
+    );
+    render(<VaultFoldersSection />);
+    fireEvent.click(await screen.findByLabelText(/Everything in/));
+    fireEvent.click(screen.getByRole("button", { name: "Check the plan" }));
+    expect(await screen.findByTestId("layout-exposures")).toHaveTextContent("Reader");
+    const go = screen.getByRole("button", { name: "Reorganize" });
+    expect(go).toBeDisabled();
+    fireEvent.click(screen.getByLabelText(/I understand/));
+    fireEvent.click(go);
+    await waitFor(() => expect(calls.some((c) => c?.action === "start")).toBe(true));
+    expect(calls.find((c) => c?.action === "start")!.confirmExposures).toBe(true);
+  });
+
+  it("review 4 — the storage holds another layout: the notice, and keeping it as ordinary notes", async () => {
+    const calls = stub((b) =>
+      json(
+        b?.action === "keep-other"
+          ? state({ layout: BRAIN })
+          : state({ layout: BRAIN, also: DEFAULT_LAYOUT, notice: "two layouts" })
+      )
+    );
+    render(<VaultFoldersSection />);
+    expect(await screen.findByTestId("layout-notice")).toHaveTextContent("two layouts");
+    fireEvent.click(screen.getByRole("button", { name: /Keep the classic folders/ }));
+    await waitFor(() => expect(calls.some((c) => c?.action === "keep-other")).toBe(true));
+  });
+
+  it("review 1 — notes that could not be moved: Skip is offered, Continue too", async () => {
+    stub((b) =>
+      b?.action === "step"
+        ? json({ ok: false, error: "conflicts", message: "1 note could not be moved" }, 400)
+        : json(
+            state({
+              job: job("move", {
+                cursor: 478,
+                retry: [{ f: "Memory/stuck.md", t: "_brain/memory/stuck.md" }],
+                error: "1 note could not be moved",
+              }),
+            })
+          )
+    );
+    render(<VaultFoldersSection />);
+    expect(await screen.findByRole("button", { name: /Skip 1 note/ })).toBeInTheDocument();
+  });
+
   it("a destination already taken: the plan says so and Reorganize stays disabled", async () => {
     stub((b) =>
       b?.action === "plan"

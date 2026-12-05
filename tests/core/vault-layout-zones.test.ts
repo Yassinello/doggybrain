@@ -181,3 +181,23 @@ describe("LAY-03 — during and after a reorganisation (classic → _brain/)", (
     expect(await refusal(vault.write("_BRAIN/Memory/x.md", "x"))).toBe("VaultZoneError");
   });
 });
+
+describe("review 5 — cancelling a reorganisation keeps both layouts protected", () => {
+  it("a cancel (from the new folders back to the old ones) hides and reserves the new folders too", async () => {
+    const back = layoutMappings(BRAIN, DEFAULT_LAYOUT);
+    const cancelling: VaultLayoutState = {
+      layout: DEFAULT_LAYOUT,
+      reorganizing: { from: BRAIN, to: DEFAULT_LAYOUT, mappings: back },
+    };
+    expect(zoneLayoutsOf(cancelling)).toEqual([DEFAULT_LAYOUT, BRAIN]);
+    const filter = vaultReadFilter(scope({ access: "full" }), zoneLayoutsOf(cancelling));
+    expect(filter.visible("_brain/agents/cos/a.md")).toBe(false);
+    expect(isReservedForAssist("_brain/memory/x.md", zoneLayoutsOf(cancelling))).toBe(true);
+  });
+
+  it("a second layout found in the storage stays reserved and hidden until the owner chooses", () => {
+    const state: VaultLayoutState = { layout: BRAIN, reorganizing: null, also: DEFAULT_LAYOUT };
+    expect(isReservedForAssist("Memory/x.md", zoneLayoutsOf(state))).toBe(true);
+    expect(isAgentsPath("Agents/cos/x.md", zoneLayoutsOf(state))).toBe(true);
+  });
+});

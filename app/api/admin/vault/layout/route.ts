@@ -16,6 +16,10 @@
  *   start                                     starts moving (then about 40 s of work)
  *   step                                      continues (about 40 s)
  *   cancel                                    forgets the plan, or moves back what moved
+ *   start   { confirmExposures? }              refused while a client or profile folder would
+ *                                             contain a reserved folder of the new layout
+ *   skip-failed                               leaves the notes that could not be moved
+ *   keep-other                                the other layout found in the storage: ordinary notes
  *   undo-plan                                 plans the last reorganisation the other way
  *   close                                     forgets a finished job
  *
@@ -33,7 +37,7 @@ import { errorResponse } from "@/core/error-response";
 import { getContextKVStore } from "@/core/request-context";
 import { getConfig } from "@/core/config-facade";
 import { systemDirFromEnv } from "@/core/vault-layout-env";
-import { getVaultLayout, saveVaultLayout } from "@/core/vault-layout-store";
+import { getVaultLayout, getVaultLayoutState, saveVaultLayout } from "@/core/vault-layout-store";
 import {
   BRAIN_SYSTEM_DIR,
   deriveLayout,
@@ -45,10 +49,16 @@ import {
   type VaultLayout,
 } from "@/core/vault-layout";
 import { resolveVaultBackendKind } from "@/connectors/vault/lib/select";
-import { layoutMoveDeps } from "@/connectors/vault/lib/layout-admin";
+import {
+  ensureLayoutMatchesStorage,
+  LAYOUT_NOTICE_KEY,
+  layoutMoveDeps,
+  releaseOtherLayout,
+} from "@/connectors/vault/lib/layout-admin";
 import {
   cancelLayoutMove,
   clearFinishedLayoutMove,
+  skipFailedLayoutMoves,
   LayoutMoveError,
   planLayoutMove,
   planLayoutRollback,
@@ -124,11 +134,16 @@ async function statusBody() {
     storage: resolveVaultBackendKind().kind,
     job: await readLayoutMoveJob(kv),
     undo: last ? { from: last.from, to: last.to, finishedAt: last.finishedAt } : null,
+    /** The storage holds another layout's folders, protected until the owner chooses. */
+    also: (await getVaultLayoutState()).also ?? null,
+    notice: await kv.get(LAYOUT_NOTICE_KEY),
   };
 }
 
 async function getHandler(): Promise<Response> {
   try {
+    // A storage connected since: the layout follows it (once per storage).
+    await ensureLayoutMatchesStorage();
     return ok(await statusBody());
   } catch (err) {
     return errorResponse(err, { status: 502, route: "admin/vault/layout" });
@@ -171,6 +186,8 @@ async function postHandler(ctx: PipelineContext): Promise<Response> {
         if (job && (job.phase === "move" || job.phase === "switch")) {
           return bad("busy", "A reorganization is in progress: wait for it to finish.", 409);
         }
+        // A plan made before this change would revert it at its switch: it is dropped.
+        if (job && job.phase === "ready") await cancelLayoutMove(deps);
         // LAY-04: the daily notes folder changes alone, nothing moves (new notes go there).
         await saveVaultLayout(v.layout);
         return ok({ saved: true, ...(await statusBody()) });
@@ -196,10 +213,30 @@ async function postHandler(ctx: PipelineContext): Promise<Response> {
         );
         return ok({ job });
       }
-      case "undo-plan":
+      case "undo-plan": {
+        const env = systemDirFromEnv();
+        const last = await readLastLayoutMove(getContextKVStore());
+        if (env !== null && last && last.from.systemDir !== env) {
+          return bad(
+            "env_override",
+            "Your host's KEBAB_VAULT_SYSTEM_DIR variable decides the system folder: change it there."
+          );
+        }
         return ok({ job: await planLayoutRollback(deps, { budgetMs: STEP_BUDGET_MS }) });
+      }
       case "start":
-        return ok({ job: await startLayoutMove(deps, { budgetMs: STEP_BUDGET_MS }) });
+        return ok({
+          job: await startLayoutMove(deps, {
+            budgetMs: STEP_BUDGET_MS,
+            confirmExposures: body.confirmExposures === true,
+          }),
+        });
+      case "skip-failed":
+        return ok({ job: await skipFailedLayoutMoves(deps) });
+      case "keep-other":
+        // The other layout's folders found in the storage become ordinary notes.
+        await releaseOtherLayout();
+        return ok(await statusBody());
       case "step":
         return ok({ job: await stepLayoutMove(deps, { budgetMs: STEP_BUDGET_MS }) });
       case "cancel":

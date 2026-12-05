@@ -199,7 +199,12 @@ async function buildHandler(
   // Vault spec lot C (LAY-04): the vault layout of this tenant, read by the
   // server instructions and the skills served below (refreshed when the
   // config revision moves; never throws).
-  await refreshVaultLayout(await getConfigRevision());
+  if (await refreshVaultLayout(await getConfigRevision())) {
+    // A storage connected since (a classic repository on a `_brain/`
+    // instance…): the layout follows it, once per storage.
+    const { ensureLayoutMatchesStorage } = await import("@/connectors/vault/lib/layout-admin");
+    if (await ensureLayoutMatchesStorage()) await refreshVaultLayout(null);
+  }
 
   // TRU-05 / audit 2026-11 / AGT-01: what the access gate knows about the
   // caller — level, tool list, approval mode — resolved once per request.
