@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { isAgentsPath, normalizeZoneFolder } from "@/core/vault-zones";
 import { BUTTON } from "../../components/buttons";
 import { WORK_FOLDER_GLOSSARY } from "../../components/glossary";
+import { useVaultLayout } from "./use-vault-layout";
 import { BTN, PRIMARY } from "./proposals";
 
 /** The folder as the server will store it, or why it cannot be one. */
@@ -41,6 +42,7 @@ function ConfirmFolderDialog({
   onCancel: () => void;
 }) {
   const titleId = useId();
+  const layout = useVaultLayout();
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
@@ -74,9 +76,9 @@ function ConfirmFolderDialog({
         <p className="mt-3 text-sm text-text-dim">
           Its notes are not moved: the ones it already wrote stay where they are.
         </p>
-        {!isAgentsPath(to) && (
+        {!isAgentsPath(to, layout) && (
           <p className="mt-3 text-sm text-text-dim" data-testid="folder-visible-hint">
-            {WORK_FOLDER_GLOSSARY.outsideAgents}
+            {WORK_FOLDER_GLOSSARY.outsideAgents(layout.agentsDir)}
           </p>
         )}
         <div className="mt-5 flex flex-wrap justify-end gap-2">

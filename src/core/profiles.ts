@@ -23,6 +23,7 @@ import { getContextKVStore } from "./request-context";
 import { kvScanAll } from "./kv-store";
 import { dualReadKV } from "./migrations/v0.11-tenant-scope";
 import { getInstanceConfigAsync } from "./config";
+import { layoutDefaultContextPath } from "./vault-layout";
 
 export const DEFAULT_PROFILE = "default";
 export const KV_CONTEXT_INLINE = "mymcp:context:inline";
@@ -56,6 +57,7 @@ export class ProfileError extends Error {
       | "not_found"
       | "reserved"
       | "no_version"
+      | "reorganizing"
   ) {
     super(message);
     this.name = "ProfileError";
@@ -181,7 +183,8 @@ export async function getDefaultProfileMode(): Promise<"inline" | "vault"> {
     getInstanceConfigAsync(),
   ]);
   if (storedMode === "vault" || storedMode === "inline") return storedMode;
-  const hasVaultPath = !!cfg.contextPath && cfg.contextPath !== "System/context.md";
+  // LAY-01: a path other than the layout's default one means vault mode.
+  const hasVaultPath = !!cfg.contextPath && cfg.contextPath !== layoutDefaultContextPath(cfg);
   return hasVaultPath ? "vault" : "inline";
 }
 

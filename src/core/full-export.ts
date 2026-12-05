@@ -37,6 +37,8 @@ import {
   DEFAULT_PROFILE,
 } from "./profiles";
 import { getInstanceConfigAsync } from "./config";
+import { DEFAULT_CONTEXT_PATH } from "./vault-layout";
+import { getVaultLayout } from "./vault-layout-store";
 import { getContextKVStore } from "./request-context";
 import { bumpConfigRevision } from "./config-revision";
 import { emit } from "./events";
@@ -63,6 +65,8 @@ const EXCLUDED_PREFIXES = [
   "vcommit:",
   // Lot 2 (MST-03): the copy between storages in progress (job state).
   "vstore:",
+  // Vault spec lot C (LAY-05): the reorganisation of the vault layout (job state).
+  "vlayout:",
   "skill:",
   "approvals:",
   "approval:",
@@ -228,7 +232,7 @@ export function redactConnections(raw: string | null): RedactedConnection[] {
 /** Path of the default profile in the vault (vault mode). */
 async function defaultProfileVaultPath(): Promise<string> {
   const cfg = await getInstanceConfigAsync();
-  return cfg.contextPath || "System/context.md";
+  return cfg.contextPath || cfg.vaultLayout?.contextPath || DEFAULT_CONTEXT_PATH;
 }
 
 export async function buildFullExport(): Promise<{ zip: Uint8Array; report: FullExportReport }> {
@@ -257,9 +261,11 @@ export async function buildFullExport(): Promise<{ zip: Uint8Array; report: Full
 
   // Skills
   const skills = await listSkills();
+  // LAY-04: exported skills carry the vault folders of this instance.
+  const layout = await getVaultLayout();
   for (const s of skills) {
     const dir = `skills/${toAgentName(s.id)}`;
-    files[`${dir}/SKILL.md`] = enc(skillMdFor(s));
+    files[`${dir}/SKILL.md`] = enc(skillMdFor(s, layout));
     const extra = await getSkillFiles(s.id);
     for (const [path, body] of Object.entries(extra)) files[`${dir}/${path}`] = enc(body);
   }

@@ -9,7 +9,7 @@
  *   (which would switch it back to inline).
  * - `skill`: creates the skill, or saves version N+1 of it, with the
  *   proposing agent recorded as the author of the version.
- * - `fact` (lot C, MEM-02): adds an observation line to `Memory/<slug>.md`
+ * - `fact` (lot C, MEM-02): adds an observation line to `<memory>/<slug>.md`
  *   (creating the note), or replaces the line it names, through the vault
  *   backend with the version read just before. Additions can be accepted in
  *   a batch; a replacement cannot.
@@ -17,6 +17,7 @@
  * Profiles and skills live in the tenant namespace the proposal was made
  * in (`target.tenant`); the proposal itself lives in the root namespace.
  */
+import { pathAfterReorganize } from "./vault-layout-store";
 import {
   ABSENT_BASE,
   digestOf,
@@ -71,7 +72,8 @@ async function currentProfile(p: ProfileProposal): Promise<CurrentTarget> {
         };
       }
       if (mode === "vault") {
-        const { content } = await readVaultProfile(t.path ?? "");
+        // Vault spec §3.3: the note may have moved with the vault layout since.
+        const { content } = await readVaultProfile(await pathAfterReorganize(t.path ?? ""));
         return { digest: profileDigest(content), text: content };
       }
     }
@@ -87,7 +89,7 @@ async function applyProfile(p: ProfileProposal, edited: string | null): Promise<
   const by = `${p.author.label} (proposal)`;
   return inTenant(t.tenant, async () => {
     if (t.profile === DEFAULT_PROFILE && t.storage === "vault") {
-      const path = t.path ?? "";
+      const path = await pathAfterReorganize(t.path ?? "");
       const vault = await vaultBackend();
       const { content, sha } = await readVaultProfile(path);
       // Version check: the note must still be the one the owner compared
@@ -350,9 +352,10 @@ async function currentFact(p: FactProposal): Promise<CurrentTarget> {
   const format = await import("@/connectors/memory/lib/format");
   const { factsOf, nearbyFacts } = await import("@/connectors/memory/lib/recall");
   return inTenant(p.target.tenant, async () => {
-    const note = await readFactNote(p.target.path);
+    const path = await pathAfterReorganize(p.target.path);
+    const note = await readFactNote(path);
     const content = note?.content ?? null;
-    const facts = content === null ? [] : factsOf({ path: p.target.path, content });
+    const facts = content === null ? [] : factsOf({ path, content });
     const raw = new Map(
       (content === null ? [] : format.parseMemoryNote(content).facts).map((f) => [f.id, f.raw])
     );
@@ -373,7 +376,8 @@ async function currentFact(p: FactProposal): Promise<CurrentTarget> {
 async function applyFact(p: FactProposal, edited: string | null): Promise<string> {
   const format = await import("@/connectors/memory/lib/format");
   return inTenant(p.target.tenant, async () => {
-    const path = p.target.path;
+    // Vault spec §3.3: the memory folder may have moved since the proposal.
+    const path = await pathAfterReorganize(p.target.path);
     const note = await readFactNote(path);
     const content = note?.content ?? null;
     // Version check: the note must still be in the state the owner saw,

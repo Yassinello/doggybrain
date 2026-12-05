@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ToolResult } from "@/core/types";
 import { getInstanceConfigAsync } from "@/core/config";
+import { DEFAULT_CONTEXT_PATH } from "@/core/vault-layout";
 import { getCallerMeta } from "@/core/token-scope";
 import { shouldPropose } from "@/core/tool-rules";
 import { toMsg } from "@/core/error-utils";
@@ -72,9 +73,10 @@ async function vaultBackend() {
   return getVaultBackend();
 }
 
+/** The profile note: the setting, else the vault layout's (`DEFAULT_CONTEXT_PATH` without a system folder). */
 async function defaultVaultPath(): Promise<string> {
   const cfg = await getInstanceConfigAsync();
-  return cfg.contextPath || "System/context.md";
+  return cfg.contextPath || cfg.vaultLayout?.contextPath || DEFAULT_CONTEXT_PATH;
 }
 
 /** The profile served to the current caller, wherever it is stored. */
@@ -235,6 +237,16 @@ export async function handleMyContextUpdate(args: {
   // The default profile may live in the vault: update the file there instead
   // of silently switching the profile back to inline mode.
   if (name === DEFAULT_PROFILE && (await getDefaultProfileMode()) === "vault") {
+    // Vault spec §3.3: the profile note may be moving with the vault layout.
+    const { isReorganizing, VaultReorganizingError } = await import("@/core/vault-layout-store");
+    if (await isReorganizing()) {
+      return profileError(
+        new ProfileError(
+          new VaultReorganizingError("Your profile note is being moved").message,
+          "reorganizing"
+        )
+      );
+    }
     const path = await defaultVaultPath();
     const vault = await vaultBackend();
     let current = "";

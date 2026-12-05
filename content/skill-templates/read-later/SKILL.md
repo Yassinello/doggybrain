@@ -31,5 +31,5 @@ Turn links into a reading list the user can actually find again.
 
 ## If a tool is missing
 
-- No `save_article` but `vault_write` exists: create a note yourself (`Reading/<slug>.md`) with the URL, title, tags, date and your summary.
+- No `save_article` but `vault_write` exists: create a note yourself (`{{vault_articles_dir}}<slug>.md`) with the URL, title, tags, date and your summary.
 - No vault tools at all: summarize the link in the chat and say it could not be saved. Never claim it was saved.

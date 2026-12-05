@@ -277,7 +277,8 @@ PERF-05 (Phase 43) adds a CI gate that fails on first-load JS regressions.
 | `KEBAB_TIMEZONE` | No | Default: `UTC` |
 | `KEBAB_LOCALE` | No | Default: `en-US` |
 | `KEBAB_DISPLAY_NAME` | No | Default: `User` |
-| `KEBAB_CONTEXT_PATH` | No | Default: `System/context.md` |
+| `KEBAB_CONTEXT_PATH` | No | Path of the profile note in the vault. Default: the vault layout's (`System/context.md` without a system folder, `_brain/context.md` with `_brain/`) |
+| `KEBAB_VAULT_SYSTEM_DIR` | No | The vault layout's system folder, which wins over Memory → Storage → Folders (the screen says so): `_brain/`, or `/` for the vault root (the classic folders). A dot folder is ignored. See [The vault layout](#the-vault-layout) |
 | `APIFY_TOKEN` | Apify connector | Apify API token |
 | `GITHUB_TOKEN` | GitHub connector | GitHub PAT for Issues connector |
 | `GITHUB_DEFAULT_REPO` | No | Default repo for GitHub Issues (owner/repo) |
@@ -306,6 +307,24 @@ PERF-05 (Phase 43) adds a CI gate that fails on first-load JS regressions.
 | `UPSTASH_REDIS_REST_URL` | No | Upstash Redis URL for production KV |
 | `UPSTASH_REDIS_REST_TOKEN` | No | Upstash Redis token |
 | `CRON_SECRET` | No | Auth for the Vercel crons (/api/cron/*); optional — without it, Vercel Cron's daily call is accepted once per slot (D-07) |
+
+## The vault layout
+
+Which vault folder holds what is one setting, the **vault layout** (vault spec lot C), with one source of truth: `src/core/vault-layout.ts` (pure: `VaultLayout`, `deriveLayout`, `resolveLayout`, `validateLayout`, the mappings of a reorganisation) and `src/core/vault-layout-store.ts` (`getVaultLayout()`, read from the tenant's configuration: `settings:vaultLayout`, `KEBAB_VAULT_SYSTEM_DIR`, the profile path setting). A contract test (`tests/contract/layout-literals.test.ts`) keeps the folder names out of every other source file.
+
+| Field | Without a system folder (an existing instance) | With `_brain/` (a new instance, a new cloud tenant) |
+|---|---|---|
+| `memoryDir` (facts, reserved) | `Memory/` | `_brain/memory/` |
+| `agentsDir` (agents' work folders, rule 8) | `Agents/` | `_brain/agents/` |
+| `contextPath` (About you, reserved) | `System/context.md` | `_brain/context.md` |
+| `dailyDir` (today's note) | `Inbox/` | `Inbox/` (settable alone, e.g. `Journal/`) |
+| `articlesDir` (`save_article`) | `Veille/` | `Veille/` |
+
+Everything that names a folder takes it from the layout: the security zones (`vault-zones.ts` receives the layout; during a reorganisation the old and the new layouts both apply), the memory connector, the presets' work folder (`<agentsDir><name>/`), the MCP server instructions (built per request), every skill (`{{vault_daily_dir}}`, `{{vault_daily_note}}`, `{{vault_agents_dir}}`, `{{vault_memory_dir}}`, `{{vault_context_path}}`, `{{vault_articles_dir}}`, rendered when served and never replaced by an argument), `save_article` and the `.dbrain` export (the manifest carries the layout; an import on an instance of another layout transposes the memory and agents folders and the profile note).
+
+An instance without the setting keeps its folders (the hard constraint of the spec). A new instance gets `_brain/` when its first key is minted (`/api/welcome/init`), unless the host's environment already points the vault at a GitHub repository or a Drive folder. Dot folders are refused (Obsidian hides them).
+
+**Reorganize** (Memory → Storage → Folders, `/api/admin/vault/layout`, `src/connectors/vault/lib/layout-move.ts`): a dry-run plan (every move, the destinations already taken — the move is refused until they are resolved —, the client and profile zones rewritten, the profile path setting, the installed skills that still name an old folder), then the moves: on GitHub, batches of 300 files in **one commit each** through the Git Data API (`commitMoveSet`, `github-moveset.ts`: tree on `base_tree`, commit, `PATCH` of the ref **without `force`**; a head that moved on other paths is rebuilt on, three times at most; on a path of the set, nothing is written); on KV and Drive, one move at a time. The job, its list and a lock live in the tenant KV (`vlayout:*`, agent state, never exported); a step repeated after an interruption recognises the moves already made. While it runs, the old and the new reserved folders are protected and writes under a moving folder are refused ("reorganization in progress"). The layout is stored last, after the zones and the profile path; the last reorganisation can be undone for 30 days.
 
 ## Security Notes
 

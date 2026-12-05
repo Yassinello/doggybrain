@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getContextKVStore } from "@/core/request-context";
 import { dualReadKV } from "@/core/migrations/v0.11-tenant-scope";
 import { getInstanceConfigAsync, saveInstanceConfig } from "@/core/config";
+import { layoutDefaultContextPath } from "@/core/vault-layout";
 import { withAdminAuth } from "@/core/with-admin-auth";
 import type { PipelineContext } from "@/core/pipeline";
 
@@ -55,7 +56,7 @@ async function getHandler() {
     getInstanceConfigAsync(),
   ]);
 
-  const hasVaultPath = !!cfg.contextPath && cfg.contextPath !== "System/context.md";
+  const hasVaultPath = !!cfg.contextPath && cfg.contextPath !== layoutDefaultContextPath(cfg);
   const mode: "inline" | "vault" =
     storedMode === "vault" || storedMode === "inline"
       ? storedMode
@@ -102,7 +103,9 @@ async function putHandler(ctx: PipelineContext) {
     // instance config stays operator-wide per Phase 42 scope decision;
     // per-tenant contextPath can be layered later via a tenant-aware
     // wrapper without reworking this call.
-    await saveInstanceConfig({ contextPath: "System/context.md" });
+    await saveInstanceConfig({
+      contextPath: layoutDefaultContextPath(await getInstanceConfigAsync()),
+    });
   } else {
     // Active mode: vault. Mirror the path into the KV-backed setting so
     // the my_context tool can resolve it, and clear any stale inline KV.

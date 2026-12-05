@@ -2,7 +2,10 @@ import { z } from "zod";
 import { getCallerVaultBackend } from "../lib/scoped";
 
 export const vaultListSchema = {
-  folder: z.string().optional().describe("Folder path to list, e.g. Veille/ (default: vault root)"),
+  folder: z
+    .string()
+    .optional()
+    .describe("Folder path to list, e.g. Projects/ (default: vault root)"),
 };
 
 export async function handleVaultList(params: { folder?: string | undefined }) {

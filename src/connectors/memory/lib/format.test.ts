@@ -211,8 +211,9 @@ describe("MEM-01 — writing a line", () => {
   it("MEM-01 — slug and path from the subject", () => {
     expect(subjectSlug("Maria Dupont")).toBe("maria-dupont");
     expect(subjectSlug("  Projet Hermès !")).toBe("projet-hermes");
-    expect(subjectPath("Léa")).toBe("Memory/lea.md");
-    expect(subjectPath("!!!")).toBeNull();
+    expect(subjectPath("Léa", "Memory/")).toBe("Memory/lea.md");
+    expect(subjectPath("Léa", "_brain/memory/")).toBe("_brain/memory/lea.md");
+    expect(subjectPath("!!!", "Memory/")).toBeNull();
   });
 });
 

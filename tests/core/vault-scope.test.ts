@@ -24,6 +24,7 @@ import {
   reservedZoneFolder,
 } from "@/core/vault-zones";
 import { noteAgent, noteProvenance } from "@/connectors/vault/lib/provenance";
+import { DEFAULT_LAYOUT } from "@/core/vault-layout";
 
 /** An in-memory backend with every method of the interface. */
 function fakeBackend(initial: Record<string, string> = {}) {
@@ -149,6 +150,7 @@ function wrap(s: VaultCallerScope | null, initial: Record<string, string> = VAUL
   const fake = fakeBackend(initial);
   const consume = vi.fn(okBudget);
   const vault = scopedVaultBackend(fake.backend, s, {
+    layoutState: async () => ({ layout: DEFAULT_LAYOUT, reorganizing: null }),
     contextPath: async () => "System/context.md",
     consumeVaultWrite: consume,
   });
@@ -301,7 +303,10 @@ describe("AGT-08 — every key of VaultBackend has a zone rule", () => {
     const { linkCandidates: _l, dueCandidates: _d, ...bare } = backend;
     void _l;
     void _d;
-    const v = scopedVaultBackend(bare as VaultBackend, scope(), { contextPath: async () => "x" });
+    const v = scopedVaultBackend(bare as VaultBackend, scope(), {
+      layoutState: async () => ({ layout: DEFAULT_LAYOUT, reorganizing: null }),
+      contextPath: async () => "x",
+    });
     expect((await v.linkCandidates!("Projects/a.md")).sort()).toEqual([
       "Agents/cos/brief.md",
       "Projects/a.md",
@@ -332,10 +337,10 @@ describe("AGT-08 — path normalisation and bypass attempts", () => {
     const { vault } = wrap(scope({ write: ["Agents/cos/", "memory-notes/"] }));
     expect(await refused(vault.write("agents/cos/x.md", "x"))).toBe(true);
     expect(await refused(vault.write("AGENTS/COS/x.md", "x"))).toBe(true);
-    expect(isReservedForAssist("memory/x.md", "System/context.md")).toBe(true);
-    expect(isReservedForAssist("MEMORY/x.md", "System/context.md")).toBe(true);
-    expect(isReservedForAssist("system/CONTEXT.md", "System/context.md")).toBe(true);
-    expect(isReservedForAssist("memory-notes/x.md", "System/context.md")).toBe(false);
+    expect(isReservedForAssist("memory/x.md", DEFAULT_LAYOUT)).toBe(true);
+    expect(isReservedForAssist("MEMORY/x.md", DEFAULT_LAYOUT)).toBe(true);
+    expect(isReservedForAssist("system/CONTEXT.md", DEFAULT_LAYOUT)).toBe(true);
+    expect(isReservedForAssist("memory-notes/x.md", DEFAULT_LAYOUT)).toBe(false);
   });
 
   it("AGT-08 — multiple and leading slashes are collapsed before the comparison", async () => {
@@ -393,11 +398,12 @@ describe("AGT-08 — writes of an assist device", () => {
   });
 
   it("AGT-08 — Memory/ and the profile path are refused as zone folders", () => {
-    expect(reservedZoneFolder(["Agents/cos/", "Memory/"], "System/context.md")).toBe("Memory/");
-    expect(reservedZoneFolder(["Memory/sub/"], "System/context.md")).toBe("Memory/sub/");
-    expect(reservedZoneFolder(["System/"], "System/context.md")).toBe("System/");
-    expect(reservedZoneFolder(["Me/"], "Me/profile.md")).toBe("Me/");
-    expect(reservedZoneFolder(["Agents/cos/"], "System/context.md")).toBeNull();
+    const me = { ...DEFAULT_LAYOUT, contextPath: "Me/profile.md" };
+    expect(reservedZoneFolder(["Agents/cos/", "Memory/"], DEFAULT_LAYOUT)).toBe("Memory/");
+    expect(reservedZoneFolder(["Memory/sub/"], DEFAULT_LAYOUT)).toBe("Memory/sub/");
+    expect(reservedZoneFolder(["System/"], DEFAULT_LAYOUT)).toBe("System/");
+    expect(reservedZoneFolder(["Me/"], me)).toBe("Me/");
+    expect(reservedZoneFolder(["Agents/cos/"], DEFAULT_LAYOUT)).toBeNull();
   });
 
   it("AGT-08 — agent: is always set and provenance cannot claim the user", async () => {

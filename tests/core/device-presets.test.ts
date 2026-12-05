@@ -243,10 +243,13 @@ describe("AGT-13 — chief-of-staff preset", () => {
   });
 
   it("AGT-13 — the write zone is Agents/<name>/", () => {
-    expect(presetVaultZone("Chief of Staff")).toBe("Agents/chief-of-staff/");
-    expect(presetVaultZone("  Élodie's CoS! ")).toBe("Agents/elodie-s-cos/");
-    expect(isVaultFolder(presetVaultZone("cos"))).toBe(true);
-    expect(() => presetVaultZone("!!!")).toThrow(/Invalid name/);
+    expect(presetVaultZone("Chief of Staff", "Agents/")).toBe("Agents/chief-of-staff/");
+    expect(presetVaultZone("Chief of Staff", "_brain/agents/")).toBe(
+      "_brain/agents/chief-of-staff/"
+    );
+    expect(presetVaultZone("  Élodie's CoS! ", "Agents/")).toBe("Agents/elodie-s-cos/");
+    expect(isVaultFolder(presetVaultZone("cos", "Agents/"))).toBe(true);
+    expect(() => presetVaultZone("!!!", "Agents/")).toThrow(/Invalid name/);
   });
 
   it("AGT-13 — the device settings carry the preset and form a valid entry", async () => {

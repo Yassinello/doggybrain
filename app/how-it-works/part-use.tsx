@@ -3,6 +3,10 @@ import h from "./how-it-works.module.css";
 import { SHOTS } from "./shots";
 import { Callout, Cesar, DeepDive, Figure, Section, Sub, Where } from "./ui";
 import { PRODUCT } from "@/core/constants/brand";
+import { DEFAULT_LAYOUT } from "@/core/vault-layout";
+
+/** The agents folder of an instance that never chose a layout. */
+const AGENTS_EXAMPLE = DEFAULT_LAYOUT.agentsDir;
 
 const DOCS = `${PRODUCT.repoUrl}/blob/main`;
 
@@ -185,7 +189,8 @@ export function PartUse() {
         <p>
           Search, browse by folder, read, edit or delete. Facts are grouped by subject. Notes
           written by an AI client carry a label, and an assistant on an Asks first profile writes
-          only in its own folder, under <code>Agents/</code>. Content from outside (a saved web
+          only in its own folder, under its agents folder (<code>{AGENTS_EXAMPLE}</code> by default,
+          or the folder chosen in Memory → Storage → Folders). Content from outside (a saved web
           page) stays marked as such, so a model reads it as data, not orders.
         </p>
         <Sub id="memory-search">Search</Sub>

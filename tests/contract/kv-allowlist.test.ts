@@ -306,6 +306,32 @@ describe("kv-allowlist contract — derived search index", () => {
     }
   });
 
+  it("LAY-05: vlayout: keys (reorganisation job, moves, lock, undo) are agent state, never exported nor restored", async () => {
+    const { LAYOUT_JOB_KEY, LAST_LAYOUT_MOVE_KEY } = await import("@/core/vault-layout-store");
+    const { EPHEMERAL_KEY_PREFIXES, isEphemeralKey, exportBackup } = await import("@/core/backup");
+    const { isExcludedFromExport } = await import("@/core/full-export");
+    const { makeMemoryKV } = await import("../helpers/memory-kv");
+    expect(EPHEMERAL_KEY_PREFIXES).toContain("vlayout:");
+    for (const k of [
+      LAYOUT_JOB_KEY,
+      LAST_LAYOUT_MOVE_KEY,
+      "vlayout:items:abc:0",
+      "vlayout:lock",
+      `tenant:acme:${LAYOUT_JOB_KEY}`,
+    ]) {
+      expect(isEphemeralKey(k), k).toBe(true);
+      expect(isExcludedFromExport(k), k).toBe(true);
+    }
+    // The layout itself is configuration: exported with the settings.
+    const { VAULT_LAYOUT_KV_KEY } = await import("@/core/vault-layout");
+    expect(isEphemeralKey(VAULT_LAYOUT_KV_KEY)).toBe(false);
+    const mem = makeMemoryKV();
+    await mem.kv.set(VAULT_LAYOUT_KV_KEY, '{"systemDir":"_brain/"}');
+    await mem.kv.set(LAYOUT_JOB_KEY, "{}");
+    const backup = await exportBackup({ kv: mem.kv as never });
+    expect(Object.keys(backup.entries)).toEqual([VAULT_LAYOUT_KV_KEY]);
+  });
+
   it("the search index modules never call getKVStore()", () => {
     const dir = join(__dirname, "..", "..", "src", "connectors", "vault", "lib", "search");
     for (const f of readdirSync(dir)) {

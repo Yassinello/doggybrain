@@ -8,7 +8,7 @@ export const vaultWriteSchema = {
   path: z
     .string()
     .describe(
-      "Path in the vault, e.g. Veille/mon-article.md ('.md' is added when there is no extension)"
+      "Path in the vault, e.g. Projects/plan.md ('.md' is added when there is no extension)"
     ),
   content: z.string().describe("Markdown content of the note"),
   message: z
@@ -74,7 +74,7 @@ export async function handleVaultWrite(params: {
   content = ensureProvenance(content, "assistant");
 
   // B1: a note saved without extension is invisible to lists, stats and the
-  // export — save `Inbox/2026-11-15` as `Inbox/2026-11-15.md`.
+  // export — save `Notes/2026-11-15` as `Notes/2026-11-15.md`.
   const target = withMarkdownExtension(params.path);
   const result = await getCallerVaultBackend().write(target.path, content, {
     message: params.message,

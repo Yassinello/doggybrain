@@ -55,6 +55,7 @@ import {
   type DeviceRefusal,
 } from "./access-levels";
 import { isManagedToken, mintManagedToken } from "./managed-token";
+import type { VaultLayout } from "./vault-layout";
 
 /**
  * Audit 2026-11 — what a device may do with tools that change things: see
@@ -1150,12 +1151,12 @@ export async function setDeviceTools(id: string, tools: string[] | null): Promis
 
 /**
  * AGT-08 (spec §7.5 rule 7) — raised when an `assist` device would get a
- * write zone holding `Memory/` or the profile note.
+ * write zone holding the memory folder or the profile note.
  */
 export class ReservedVaultZoneError extends Error {
-  constructor(folder: string) {
+  constructor(folder: string, layout: Pick<VaultLayout, "memoryDir" | "agentsDir">) {
     super(
-      `Invalid vault write folder "${folder}": a client whose profile is Asks first can never write Memory/ or the profile note. Use a folder under Agents/ (for example Agents/<name>/).`
+      `Invalid vault write folder "${folder}": a client whose profile is Asks first can never write ${layout.memoryDir} or the profile note. Use a folder under ${layout.agentsDir} (for example ${layout.agentsDir}<name>/).`
     );
     this.name = "ReservedVaultZoneError";
   }
@@ -1167,11 +1168,15 @@ export async function assertAssistWriteZone(
 ): Promise<void> {
   if (!zone || zone.length === 0) return;
   // Loaded lazily: only the `assist` path needs the instance settings.
-  const [{ getInstanceConfigAsync }, { reservedZoneFolder, DEFAULT_CONTEXT_PATH }] =
-    await Promise.all([import("./config"), import("./vault-zones")]);
-  const contextPath = (await getInstanceConfigAsync()).contextPath || DEFAULT_CONTEXT_PATH;
-  const bad = reservedZoneFolder(zone, contextPath);
-  if (bad !== null) throw new ReservedVaultZoneError(bad);
+  const [{ getVaultLayoutState, zoneLayoutsOf }, { reservedZoneFolder }] = await Promise.all([
+    import("./vault-layout-store"),
+    import("./vault-zones"),
+  ]);
+  // LAY-03: the memory folder and profile note of the layout (both layouts
+  // while the vault is being reorganised).
+  const state = await getVaultLayoutState();
+  const bad = reservedZoneFolder(zone, zoneLayoutsOf(state));
+  if (bad !== null) throw new ReservedVaultZoneError(bad, state.layout);
 }
 
 /** Normalize a zone: folders with a trailing slash, NFC, deduped, validated. */

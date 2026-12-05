@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { formatRelativeTime } from "@/core/relative-time";
 import { MemorySearchSection } from "./memory-search";
 import { MemoryStorageSection } from "./memory-storage";
+import { VaultFoldersSection } from "./memory-layout";
+import { useVaultLayout } from "./use-vault-layout";
 
 /**
  * 2026-11 audit (C1.3) — the Memory page: browse the notes vault by folder,
@@ -25,7 +27,8 @@ import { MemoryStorageSection } from "./memory-storage";
  * section is kept in `?section=search`.
  *
  * Memory spec v2, lot 2 (MST-02): a third section, Storage (where the notes
- * are stored, moving them, Obsidian — `./memory-storage.tsx`),
+ * are stored, moving them, Obsidian — `./memory-storage.tsx`; the folders of
+ * the vault layout — `./memory-layout.tsx`),
  * `?section=storage`.
  *
  * UX 2026-12: the page says which storage it browses (database, GitHub,
@@ -74,9 +77,9 @@ interface SubjectRow {
   items?: SubjectFact[];
 }
 
-/** An Asks first client's own folder (src/core/vault-zones.ts AGENTS_FOLDER). */
-function isAgentNote(path: string): boolean {
-  return path.startsWith("Agents/");
+/** Under the agents folder of the vault layout (an Asks first client's own folder). */
+function isAgentNote(path: string, agentsDir: string): boolean {
+  return path.startsWith(agentsDir);
 }
 
 function AssistantTag() {
@@ -147,6 +150,7 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 function MemoryNotes({ onOpenStorage }: { onOpenStorage: () => void }) {
+  const layout = useVaultLayout();
   const [overview, setOverview] = useState<{
     backend: string | undefined;
     totalNotes: number;
@@ -372,8 +376,8 @@ function MemoryNotes({ onOpenStorage }: { onOpenStorage: () => void }) {
           data-testid="memory-facts-empty"
         >
           No facts remembered yet. Say “remember that…” in any connected AI client: each fact lands
-          in a note under <span className="font-mono">Memory/</span>, one per person, project or
-          topic. Your other notes are below.
+          in a note under <span className="font-mono">{layout.memoryDir}</span>, one per person,
+          project or topic. Your other notes are below.
         </p>
       )}
 
@@ -490,7 +494,7 @@ function MemoryNotes({ onOpenStorage }: { onOpenStorage: () => void }) {
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate">{folderLabel(f.path)}</span>
-                    {isAgentNote(`${f.path}/`) && <AssistantTag />}
+                    {isAgentNote(`${f.path}/`, layout.agentsDir) && <AssistantTag />}
                   </span>
                   <span className="text-xs text-text-muted">{f.count}</span>
                 </button>
@@ -530,7 +534,7 @@ function MemoryNotes({ onOpenStorage }: { onOpenStorage: () => void }) {
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
                       <span className="text-sm text-text truncate">{n.name}</span>
-                      {isAgentNote(n.path) && <AssistantTag />}
+                      {isAgentNote(n.path, layout.agentsDir) && <AssistantTag />}
                     </span>
                     {searching && (
                       <span className="block text-[11px] text-text-muted truncate">{n.path}</span>
@@ -576,7 +580,8 @@ function MemoryNotes({ onOpenStorage }: { onOpenStorage: () => void }) {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold break-words">
-                    {selected.name} {isAgentNote(selected.path) && <AssistantTag />}
+                    {selected.name}{" "}
+                    {isAgentNote(selected.path, layout.agentsDir) && <AssistantTag />}
                   </h2>
                   <p className="text-[11px] text-text-muted break-all">{selected.path}</p>
                 </div>
@@ -668,7 +673,11 @@ export function MemoryTab() {
         {section === "search" ? (
           <MemorySearchSection />
         ) : section === "storage" ? (
-          <MemoryStorageSection />
+          <div className="space-y-6">
+            <MemoryStorageSection />
+            {/* Vault spec lot C (LAY-07): Memory → Storage → Folders. */}
+            <VaultFoldersSection />
+          </div>
         ) : (
           <MemoryNotes onOpenStorage={() => choose("storage")} />
         )}

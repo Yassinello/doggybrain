@@ -1,4 +1,6 @@
 import { promises as fs } from "fs";
+import { renderLayoutVars, type VaultLayout } from "@/core/vault-layout";
+import { currentVaultLayout, getVaultLayout } from "@/core/vault-layout-store";
 import path from "path";
 import { z } from "zod";
 import type { Skill } from "../store";
@@ -47,7 +49,10 @@ export function getSyncTarget(name: string): SyncTarget | null {
  * Format is a YAML-like frontmatter block — compatible with Claude Code
  * skills, Obsidian notes, and any Markdown tooling.
  */
-export function renderSkillMarkdown(skill: Skill): string {
+export function renderSkillMarkdown(
+  skill: Skill,
+  layout: VaultLayout = currentVaultLayout()
+): string {
   const lines: string[] = [];
   lines.push("---");
   lines.push(`name: ${skill.id}`);
@@ -75,9 +80,12 @@ export function renderSkillMarkdown(skill: Skill): string {
   lines.push("---");
   lines.push("");
 
-  // For remote skills, fall back to cached content.
-  const body =
-    skill.content || (skill.source.type === "remote" ? (skill.source.cachedContent ?? "") : "");
+  // For remote skills, fall back to cached content. LAY-04: the vault
+  // layout's variables are rendered (the file is read by another client).
+  const body = renderLayoutVars(
+    skill.content || (skill.source.type === "remote" ? (skill.source.cachedContent ?? "") : ""),
+    layout
+  );
 
   lines.push(body);
   return lines.join("\n") + "\n";
@@ -120,7 +128,7 @@ export async function syncSkillToTarget(skill: Skill, target: SyncTarget): Promi
   await fs.mkdir(dir, { recursive: true });
 
   const filePath = path.join(/* turbopackIgnore: true */ dir, `${skill.id}.md`);
-  const content = renderSkillMarkdown(skill);
+  const content = renderSkillMarkdown(skill, await getVaultLayout());
   await fs.writeFile(filePath, content, "utf-8");
 
   return {

@@ -55,7 +55,9 @@ import {
   resolveVaultBackendKind,
   storageBackend,
 } from "@/connectors/vault/lib/select";
-import { MEMORY_FOLDER, parseMemoryNote } from "@/connectors/memory/lib/format";
+import { parseMemoryNote } from "@/connectors/memory/lib/format";
+import { getVaultLayout } from "./vault-layout-store";
+import type { VaultLayout } from "./vault-layout";
 
 // ── Format ───────────────────────────────────────────────────────────
 
@@ -133,6 +135,28 @@ export interface NotesInfo {
   parts: number;
 }
 
+/**
+ * LAY-06: the vault layout of the exporting instance (absent from files
+ * made before lot C: their notes are in the classic folders). An import on
+ * an instance of another layout transposes the memory and agents folders
+ * and the profile note.
+ */
+export type ManifestLayout = Pick<
+  VaultLayout,
+  "systemDir" | "memoryDir" | "agentsDir" | "contextPath" | "dailyDir" | "articlesDir"
+>;
+
+export function manifestLayout(l: VaultLayout): ManifestLayout {
+  return {
+    systemDir: l.systemDir,
+    memoryDir: l.memoryDir,
+    agentsDir: l.agentsDir,
+    contextPath: l.contextPath,
+    dailyDir: l.dailyDir,
+    articlesDir: l.articlesDir,
+  };
+}
+
 export interface BrainManifest {
   format: typeof BRAIN_FORMAT;
   version: number;
@@ -140,6 +164,7 @@ export interface BrainManifest {
   createdAt: string;
   app: { name: string; version: string };
   notes: NotesInfo;
+  layout?: ManifestLayout;
   secrets: { included: boolean; count: number };
   counts: Partial<Record<BrainCategory, number>>;
   files: Record<string, { sha256: string; bytes: number }>;
@@ -368,6 +393,8 @@ const IMPORTABLE_SETTING_KEYS = new Set([
   "settings:timezone",
   "settings:contextPath",
   "settings:vaultStorage",
+  // LAY-06: written only with referenced notes (they keep their folders).
+  "settings:vaultLayout",
 ]);
 
 export function isImportableSettingKey(rawKey: string): boolean {
@@ -699,13 +726,14 @@ export async function notePaths(vault: VaultBackend, kind: VaultBackendKind): Pr
     .sort((a, b) => a.localeCompare(b));
 }
 
-/** Facts in the Memory/ notes (capped read: the count is informative). */
+/** Facts in the notes of the memory folder (capped read: the count is informative). */
 export async function countMemoryFacts(
   vault: VaultBackend,
   paths: string[],
+  memoryDir: string,
   cap = 400
 ): Promise<{ notes: number; facts: number }> {
-  const memory = paths.filter((p) => p.startsWith(MEMORY_FOLDER) && p.endsWith(".md"));
+  const memory = paths.filter((p) => p.startsWith(memoryDir) && p.endsWith(".md"));
   let facts = 0;
   for await (const f of readNotes(vault, memory.slice(0, cap), () => undefined)) {
     facts += parseMemoryNote(f.content).facts.length;
@@ -754,7 +782,7 @@ export async function exportSummary(): Promise<ExportSummary> {
       .map((f) => f.path);
     notes = paths.length;
     bytes = tree.reduce((n, f) => n + (paths.includes(f.path) ? f.size : 0), 0);
-    memory = await countMemoryFacts(vault, paths);
+    memory = await countMemoryFacts(vault, paths, (await getVaultLayout()).memoryDir);
   } catch {
     // silent-swallow-ok: the summary shows 0 notes; the export reports the error
   }
@@ -906,6 +934,8 @@ async function writeBrainExport(zip: Zip, opts: BuildOptions): Promise<void> {
   const clients = await snapshotClients();
   const storage = await notesStorage();
   const reference = opts.notes === "reference" && storage.kind !== "kv";
+  // LAY-06: the layout travels with the notes (an import transposes the paths).
+  const layout = await getVaultLayout();
 
   // Settings: when the notes stay where they are, the storage setting must
   // name them even if the host's environment chose the storage.
@@ -971,7 +1001,7 @@ async function writeBrainExport(zip: Zip, opts: BuildOptions): Promise<void> {
         m: versionOf("drive", note.content),
         n: parts + 1,
       });
-      if (note.path.startsWith(MEMORY_FOLDER)) {
+      if (note.path.startsWith(layout.memoryDir)) {
         memoryFacts += parseMemoryNote(note.content).facts.length;
       }
     }
@@ -1009,6 +1039,7 @@ async function writeBrainExport(zip: Zip, opts: BuildOptions): Promise<void> {
       count: index.length,
       parts,
     },
+    layout: manifestLayout(layout),
     secrets: { included: withSecrets, count: withSecrets ? secretsCount : 0 },
     counts: {
       about: snap.items.about.length,

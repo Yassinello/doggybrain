@@ -1,3 +1,5 @@
+import { renderLayoutVars } from "@/core/vault-layout";
+import { getVaultLayout } from "@/core/vault-layout-store";
 import { getSkill } from "@/connectors/skills/store";
 import { exportRelayZip, exportSkillZip, zipResponse } from "@/connectors/skills/lib/exporter";
 import { toAgentName } from "@/connectors/skills/lib/bundle";
@@ -39,8 +41,11 @@ async function getHandler(ctx: PipelineContext) {
   }
 
   // Prefer inline content; for remote skills use the last cached copy.
-  const body =
-    skill.content || (skill.source.type === "remote" ? skill.source.cachedContent || "" : "");
+  // LAY-04: the vault layout's variables are rendered (an exported file runs elsewhere).
+  const body = renderLayoutVars(
+    skill.content || (skill.source.type === "remote" ? skill.source.cachedContent || "" : ""),
+    await getVaultLayout()
+  );
 
   const safeName = skill.id;
   const safeDesc = (skill.description || skill.name).replace(/\n/g, " ").trim();

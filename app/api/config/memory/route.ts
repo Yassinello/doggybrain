@@ -14,6 +14,7 @@ import { noteProvenance } from "@/connectors/vault/lib/provenance";
 import type { RecentNote, VaultBackend } from "@/connectors/vault/lib/backend";
 import { noteSubject, parseMemoryNote } from "@/connectors/memory/lib/format";
 import { loadMemoryNotes } from "@/connectors/memory/lib/store";
+import { getVaultLayout } from "@/core/vault-layout-store";
 
 /**
  * 2026-11 audit (C1.3) — the dashboard's Memory page: browse, search, read
@@ -195,9 +196,9 @@ async function searchView(
 /** At most this many facts per subject in the subjects view (the note has them all). */
 const MAX_SUBJECT_FACTS = 50;
 
-/** MEM-07 — the subjects of Memory/ (one note each) and their number of facts. */
+/** MEM-07 — the subjects of the memory folder (one note each) and their number of facts. */
 async function subjectsView(backend: VaultBackend): Promise<Response> {
-  const { notes, truncated } = await loadMemoryNotes(backend);
+  const { notes, truncated } = await loadMemoryNotes(backend, (await getVaultLayout()).memoryDir);
   const subjects = notes
     .map((n) => {
       const parsed = parseMemoryNote(n.content);

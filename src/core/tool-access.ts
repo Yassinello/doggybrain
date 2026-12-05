@@ -41,6 +41,7 @@
  */
 import { ACCESS_LEVEL_LABELS, type AccessLevel } from "./access-levels";
 import type { ToolEffect } from "./types";
+import { currentLayoutNow } from "./vault-layout";
 
 /** Minimal tool shape the gate needs (a subset of ToolDefinition). */
 export interface AccessGatedTool {
@@ -463,7 +464,7 @@ export function accessRefusalText(
       return `${t} opens a URL or spends a paid quota, and ${asks}: it may only use such a tool when the owner put it on its tool list or allowed it in the profile. ${where}`;
     case "assist_memory":
       return VAULT_ZONED_WRITE_TOOLS.has(toolName)
-        ? `${t} writes vault notes, and ${asks} without a vault write folder: it cannot write notes. The owner can give it a folder (for example Agents/<name>/). ${where}`
+        ? `${t} writes vault notes, and ${asks} without a vault write folder: it cannot write notes. The owner can give it a folder (for example ${currentLayoutNow().agentsDir}<name>/). ${where}`
         : `${t} writes to About you or skills, and ${asks}: it cannot write there yet. A client whose profile is "Notes only" or "Acts directly" can. ${where}`;
     case "assist_outbound":
       return `${t} reaches other people and has no approval step here (only the MCP transport puts it under the owner's approval), and ${asks}. Call it directly as an MCP tool, or use a client with full access. ${where}`;

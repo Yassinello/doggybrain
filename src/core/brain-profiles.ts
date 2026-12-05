@@ -713,7 +713,7 @@ async function applyPatch(base: BrainProfile, patch: BrainProfilePatch): Promise
   if (next.mode === "assist" && next.approvalChannel === "client") delete next.approvalChannel;
   if (next.mode === "assist") {
     try {
-      // AGT-08: never a write zone holding Memory/ or the profile note.
+      // AGT-08: never a write zone holding the memory folder or the profile note.
       await assertAssistWriteZone(next.vaultWrite);
     } catch (err) {
       throw invalid((err as Error).message, "vaultWrite");
@@ -728,7 +728,7 @@ async function applyPatch(base: BrainProfile, patch: BrainProfilePatch): Promise
  * (src/core/device-presets.ts) as the mode plus rules: no tool list (a tool
  * added later reaches the profile like any tool of its mode), an "allow"
  * rule for each tool the preset lists that the mode alone would refuse,
- * its budgets, preview lifetime and a work folder `Agents/<slug>/` (the
+ * its budgets, preview lifetime and a work folder `<agents>/<slug>/` (the
  * current one is kept). The other modes have none of them.
  */
 async function modeDefaults(
@@ -742,11 +742,13 @@ async function modeDefaults(
     return { tools: null, rules: {}, budgets: null, approvalTtlSeconds: null, vaultWrite: null };
   const { CHIEF_OF_STAFF_PRESET, presetProfileSettings, presetVaultZone } =
     await import("./device-presets");
+  // LAY-04: the work folder is in the layout's agents folder.
+  const { agentsDir } = await (await import("./vault-layout-store")).getVaultLayout();
   let zone: string;
   try {
-    zone = currentZone?.[0] ?? presetVaultZone(name);
+    zone = currentZone?.[0] ?? presetVaultZone(name, agentsDir);
   } catch {
-    zone = "Agents/assistant/";
+    zone = `${agentsDir}assistant/`;
   }
   const settings = await presetProfileSettings(CHIEF_OF_STAFF_PRESET, name, zone);
   return {

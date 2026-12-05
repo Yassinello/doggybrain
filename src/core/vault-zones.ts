@@ -1,7 +1,7 @@
 /**
  * AGT-08 (personal brain spec §7.4, §7.5 rules 7 and 8) — vault zones.
  *
- * A zone is a list of folders, each with a trailing slash ("Agents/cos/").
+ * A zone is a list of folders, each with a trailing slash (`<agents>/cos/`).
  * A path is in a zone when it starts with one of its folders, compared
  * AFTER normalisation of both sides:
  *   - Unicode NFC (a composed "é" and a decomposed "e + ◌́" are the same);
@@ -16,15 +16,20 @@
  *
  * Pure module (no KV, no config).
  */
+import type { VaultLayout } from "./vault-layout";
 
-/** Agents' working notes live here (spec §7.5 rule 7). */
-export const AGENTS_FOLDER = "Agents/";
+/**
+ * Lot C (LAY-03): the reserved and agents folders come from the vault
+ * layout (`./vault-layout.ts`), passed in by the caller — this module stays
+ * pure. During a reorganisation the caller passes BOTH layouts (the old and
+ * the new one): a path reserved in either stays reserved (spec §3.3).
+ */
+export type ZoneLayout = Pick<VaultLayout, "memoryDir" | "agentsDir" | "contextPath">;
+export type ZoneLayouts = ZoneLayout | readonly ZoneLayout[];
 
-/** Never writable by an `assist` device (spec §7.5 rule 7). */
-export const MEMORY_FOLDER = "Memory/";
-
-/** Default vault path of the profile note (vault-mode profile). */
-export const DEFAULT_CONTEXT_PATH = "System/context.md";
+function layoutsOf(l: ZoneLayouts): readonly ZoneLayout[] {
+  return Array.isArray(l) ? (l as readonly ZoneLayout[]) : [l as ZoneLayout];
+}
 
 export class VaultZonePathError extends Error {
   constructor(message: string) {
@@ -108,26 +113,33 @@ function lower(s: string): string {
 }
 
 /**
- * Under `Agents/` (case-sensitive, like the zones: an agent can only write
- * where its own folder says, so it cannot create `agents/…` to escape the
- * rule, and a user's own `agents/` folder is left alone).
+ * Under the agents folder (case-sensitive, like the zones: an agent can
+ * only write where its own folder says, so it cannot create `agents/…` to
+ * escape the rule, and a user's own `agents/` folder is left alone).
  */
-export function isAgentsPath(path: string): boolean {
-  return path.normalize("NFC").replace(/^\/+/, "").startsWith(AGENTS_FOLDER);
+export function isAgentsPath(path: string, layouts: ZoneLayouts): boolean {
+  const p = path.normalize("NFC").replace(/^\/+/, "");
+  return layoutsOf(layouts).some((l) => p.startsWith(l.agentsDir));
 }
 
 /**
  * Rule 7: a path an `assist` device may never write, whatever its zone:
- * anything under `Memory/`, and the profile note (vault mode), compared
- * case-insensitively. `contextPath` is the configured profile path.
+ * anything under the memory folder, and the profile note (vault mode),
+ * compared case-insensitively, in every layout given.
  */
-export function isReservedForAssist(path: string, contextPath: string): boolean {
-  return isMemoryPath(path) || isProfileNotePath(path, contextPath);
+export function isReservedForAssist(path: string, layouts: ZoneLayouts): boolean {
+  return isMemoryPath(path, layouts) || isProfileNoteOf(path, layouts);
 }
 
-/** Under `Memory/` (the facts of `memory_remember`), case-insensitively. */
-export function isMemoryPath(path: string): boolean {
-  return lower(path).startsWith(lower(MEMORY_FOLDER));
+/** Under the memory folder (the facts of `memory_remember`), case-insensitively. */
+export function isMemoryPath(path: string, layouts: ZoneLayouts): boolean {
+  const p = lower(path);
+  return layoutsOf(layouts).some((l) => p.startsWith(lower(l.memoryDir)));
+}
+
+/** The profile note of one of the layouts (see `isProfileNotePath`). */
+export function isProfileNoteOf(path: string, layouts: ZoneLayouts): boolean {
+  return layoutsOf(layouts).some((l) => isProfileNotePath(path, l.contextPath));
 }
 
 /**
@@ -138,33 +150,38 @@ export function isProfileNotePath(path: string, contextPath: string): boolean {
   const p = lower(path);
   let ctx: string;
   try {
-    ctx = lower(normalizeZonePath(contextPath || DEFAULT_CONTEXT_PATH));
+    ctx = lower(normalizeZonePath(contextPath));
   } catch {
     // An unreadable profile path: refuse nothing extra here; the zone check
     // still applies.
     return false;
   }
+  if (ctx === "") return false;
   return p === ctx || p === `${ctx}.md` || `${p}.md` === ctx;
 }
 
 /**
  * Rule 7 at configuration time: the first folder of a write zone that
- * would let an `assist` device write `Memory/` or the profile note, or
- * `null`. A folder above `Memory/` (none can be, since the root is not a
- * zone folder) or containing the profile path is refused.
+ * would let an `assist` device write the memory folder or the profile note
+ * of one of the layouts, or `null`. A folder above the memory folder or
+ * containing the profile path is refused.
  */
-export function reservedZoneFolder(zone: readonly string[], contextPath: string): string | null {
-  const memory = lower(MEMORY_FOLDER);
-  let ctx: string | null;
-  try {
-    ctx = lower(normalizeZonePath(contextPath || DEFAULT_CONTEXT_PATH));
-  } catch {
-    ctx = null;
-  }
+export function reservedZoneFolder(zone: readonly string[], layouts: ZoneLayouts): string | null {
+  const reserved = layoutsOf(layouts).map((l) => {
+    let ctx: string | null;
+    try {
+      ctx = lower(normalizeZonePath(l.contextPath));
+    } catch {
+      ctx = null;
+    }
+    return { memory: lower(l.memoryDir), ctx };
+  });
   for (const folder of zone) {
     const f = lower(folder);
-    if (f.startsWith(memory) || memory.startsWith(f)) return folder;
-    if (ctx !== null && ctx.startsWith(f)) return folder;
+    for (const { memory, ctx } of reserved) {
+      if (f.startsWith(memory) || memory.startsWith(f)) return folder;
+      if (ctx !== null && ctx !== "" && ctx.startsWith(f)) return folder;
+    }
   }
   return null;
 }
