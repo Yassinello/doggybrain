@@ -59,6 +59,8 @@ const EXCLUDED_PREFIXES = [
   "vault:index",
   // Memory spec v2 (MSR-01): the search index is derived data.
   "vsearch:",
+  // Vault spec FIX-06: commit details cached for vault_recent (derived data).
+  "vcommit:",
   // Lot 2 (MST-03): the copy between storages in progress (job state).
   "vstore:",
   "skill:",

@@ -295,6 +295,17 @@ describe("kv-allowlist contract — derived search index", () => {
     expect(target.map.has(`${SEARCH_KEY_PREFIX}delta`)).toBe(false);
   });
 
+  it("FIX-06: vcommit: keys (vault_recent cache) are derived, never exported nor restored", async () => {
+    const { COMMIT_CACHE_PREFIX } = await import("@/connectors/vault/lib/github");
+    const { DERIVED_KEY_PREFIXES, isEphemeralKey } = await import("@/core/backup");
+    const { isExcludedFromExport } = await import("@/core/full-export");
+    expect(DERIVED_KEY_PREFIXES).toContain(COMMIT_CACHE_PREFIX);
+    for (const k of [`${COMMIT_CACHE_PREFIX}abc`, `tenant:acme:${COMMIT_CACHE_PREFIX}abc`]) {
+      expect(isEphemeralKey(k), k).toBe(true);
+      expect(isExcludedFromExport(k), k).toBe(true);
+    }
+  });
+
   it("the search index modules never call getKVStore()", () => {
     const dir = join(__dirname, "..", "..", "src", "connectors", "vault", "lib", "search");
     for (const f of readdirSync(dir)) {

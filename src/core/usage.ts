@@ -117,7 +117,15 @@ export function recentWeeks(n: number, now: Date = new Date()): string[] {
   return out;
 }
 
-/** Key segments may not contain ':' — keep names readable but safe. */
+/**
+ * Key segments may not contain ':' — keep names readable but safe. Exported
+ * as `usageSegment` so a reader can find a client's counter by its label or
+ * token id (kebab_config get, FIX-03).
+ */
+export function usageSegment(raw: string): string {
+  return seg(raw);
+}
+
 function seg(raw: string): string {
   return raw.replace(/[:\s]+/g, "_").slice(0, 80) || "unknown";
 }

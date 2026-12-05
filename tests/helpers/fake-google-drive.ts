@@ -120,14 +120,19 @@ export class FakeGoogleDrive {
     return id;
   }
 
-  addFile(name: string, content: string, parent: string, mimeType = "text/markdown"): string {
+  addFile(
+    name: string,
+    content: string | Buffer,
+    parent: string,
+    mimeType = "text/markdown"
+  ): string {
     const id = `file${++this.seq}`;
     this.files.set(id, {
       id,
       name,
       mimeType,
       parents: [parent],
-      content: Buffer.from(content, "utf8"),
+      content: typeof content === "string" ? Buffer.from(content, "utf8") : content,
       modifiedTime: this.tick(),
       trashed: false,
     });
