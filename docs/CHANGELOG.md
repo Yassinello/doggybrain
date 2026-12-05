@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.40](https://github.com/Yassinello/doggybrain/compare/v0.1.39...v0.1.40) (2026-12-05)
+
+
+### Features
+
+* **vault:** batch writes and atomic move (lot B) ([#144](https://github.com/Yassinello/doggybrain/issues/144)) ([7dd9ab2](https://github.com/Yassinello/doggybrain/commit/7dd9ab2805e580a75b53b4f7f6b42414050c975b))
+
 ## [0.1.39](https://github.com/Yassinello/doggybrain/compare/v0.1.38...v0.1.39) (2026-12-05)
 
 
