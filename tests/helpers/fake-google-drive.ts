@@ -26,6 +26,8 @@ export interface FakeDriveFile {
   parents: string[];
   content: Buffer;
   modifiedTime: string;
+  /** Vault spec WRT-03: creation time (create-only keeps the oldest copy). */
+  createdTime?: string;
   trashed: boolean;
 }
 
@@ -79,6 +81,13 @@ export class FakeGoogleDrive {
   calls: Array<{ method: string; url: string }> = [];
   scopes = "https://www.googleapis.com/auth/drive";
   pageSize = 1000;
+  /**
+   * Vault spec lot A (review): Drive's listing is eventually consistent — a
+   * file created through the upload endpoint is left out of the next
+   * `listLag` list queries.
+   */
+  listLag = 0;
+  private lagging = new Map<string, number>();
   private seq = 0;
   clock = Date.parse("2026-11-01T00:00:00Z");
   private failures: Array<{ status: number; reason: string; match?: RegExp }> = [];
@@ -127,13 +136,15 @@ export class FakeGoogleDrive {
     mimeType = "text/markdown"
   ): string {
     const id = `file${++this.seq}`;
+    const at = this.tick();
     this.files.set(id, {
       id,
       name,
       mimeType,
       parents: [parent],
       content: typeof content === "string" ? Buffer.from(content, "utf8") : content,
-      modifiedTime: this.tick(),
+      modifiedTime: at,
+      createdTime: at,
       trashed: false,
     });
     return id;
@@ -169,12 +180,22 @@ export class FakeGoogleDrive {
       parents: f.parents,
       trashed: f.trashed,
       modifiedTime: f.modifiedTime,
+      ...(f.createdTime ? { createdTime: f.createdTime } : {}),
       lastModifyingUser: { displayName: "Owner" },
       capabilities: { canAddChildren: f.mimeType === FOLDER },
       ...(f.mimeType === FOLDER
         ? {}
         : { md5Checksum: md5(f.content), size: String(f.content.length) }),
     };
+  }
+
+  /** Whether a lagging file is left out of this listing (counts one listing). */
+  private lagged(id: string): boolean {
+    const left = this.lagging.get(id);
+    if (!left) return false;
+    if (left <= 1) this.lagging.delete(id);
+    else this.lagging.set(id, left - 1);
+    return true;
   }
 
   private matches(f: FakeDriveFile, q: string): boolean {
@@ -238,9 +259,13 @@ export class FakeGoogleDrive {
 
     if (url.pathname === "/drive/v3/files" && method === "GET") {
       const q = url.searchParams.get("q") ?? "";
-      let list = [...this.files.values()].filter((f) => f.id !== "root" && this.matches(f, q));
+      let list = [...this.files.values()].filter(
+        (f) => f.id !== "root" && this.matches(f, q) && !this.lagged(f.id)
+      );
       if ((url.searchParams.get("orderBy") ?? "").startsWith("modifiedTime desc")) {
         list.sort((a, b) => (a.modifiedTime < b.modifiedTime ? 1 : -1));
+      } else if (url.searchParams.get("orderBy") === "createdTime") {
+        list.sort((a, b) => ((a.createdTime ?? "") < (b.createdTime ?? "") ? -1 : 1));
       }
       const size = Math.min(Number(url.searchParams.get("pageSize") ?? 100), this.pageSize);
       const start = Number(url.searchParams.get("pageToken") ?? 0);
@@ -303,6 +328,7 @@ export class FakeGoogleDrive {
         mimeType: string;
       };
       const id = this.addFile(meta.name, partBody(parts[1]!), meta.parents[0]!, meta.mimeType);
+      if (this.listLag > 0) this.lagging.set(id, this.listLag);
       return json(this.meta(this.files.get(id)!));
     }
     if ((m = url.pathname.match(/^\/upload\/drive\/v3\/files\/([^/]+)$/)) && method === "PATCH") {

@@ -25,6 +25,8 @@ import {
 } from "@/core/vault-zones";
 import { noteAgent, noteProvenance } from "@/connectors/vault/lib/provenance";
 import { DEFAULT_LAYOUT } from "@/core/vault-layout";
+import { makeMemoryKV } from "../helpers/memory-kv";
+import type { KVStore } from "@/core/kv-store";
 
 /** An in-memory backend with every method of the interface. */
 function fakeBackend(initial: Record<string, string> = {}) {
@@ -144,6 +146,8 @@ function scope(over: Partial<VaultCallerScope> = {}): VaultCallerScope {
   };
 }
 
+const writesKv = makeMemoryKV().kv as unknown as KVStore;
+
 const okBudget = async (): Promise<BudgetOutcome> => ({ ok: true, used: 1, limit: 500 });
 
 function wrap(s: VaultCallerScope | null, initial: Record<string, string> = VAULT) {
@@ -153,6 +157,8 @@ function wrap(s: VaultCallerScope | null, initial: Record<string, string> = VAUL
     layoutState: async () => ({ layout: DEFAULT_LAYOUT, reorganizing: null }),
     contextPath: async () => "System/context.md",
     consumeVaultWrite: consume,
+    // Lot A: the concurrency layer's memory, per test.
+    writes: { kv: () => writesKv },
   });
   return { vault, ...fake, consume };
 }
@@ -534,6 +540,14 @@ describe("AGT-08 — other levels and legacy callers", () => {
       agentLabel: "dev_abcdef",
       deviceId: "dev_abcdef",
       vaultWritesLimit: 7,
+      // Lot A: the writer whose reads are remembered and whose name commits carry.
+      writer: {
+        id: "dev_abcdef",
+        key: "dev_abcdef",
+        label: "Unnamed device · abcd",
+        deviceId: "dev_abcdef",
+        tokenId: "abcd1234",
+      },
     });
     expect(vaultScopeOf({ ...meta, budgets: null } as CallerMeta)?.vaultWritesLimit).toBe(500);
   });
@@ -558,7 +572,8 @@ describe("B-01 — Memory/ and the profile note follow the brain tools' rules", 
     expect(notes.get("Memory/fact.md")).toBe("fact zebra");
     // Other notes, and the profile note (my_context_update has no rule), stay writable.
     await vault.write("Notes/new.md", "x");
-    await vault.write("System/context.md", "profile v2");
+    // Lot A: rewriting a note this client never read needs overwrite (or a read first).
+    await vault.write("System/context.md", "profile v2", { overwrite: true });
     expect(notes.get("System/context.md")).toBe("profile v2");
   });
 

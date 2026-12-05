@@ -35,7 +35,7 @@ export function contextInstructions(layout: VaultLayout): string {
   return [
     "Doggybrain is the user's personal hub, shared by all their AI clients: one About you, one skills library, one notes vault.",
     `- At the start of any personal or work task, call my_context to know who the user is, their projects and preferences. If it reports no About you, or the user says "${SETUP_PHRASE}", call kebab_setup and follow its steps.`,
-    `- To remember something, use the user's "remember" skill if they have it. A lasting fact (about a person, a project, the user) goes to memory_remember with its source; anything else to today's note ${dailyNotePattern(layout)} with vault_append (vault_write if new).`,
+    `- To remember something, use the user's "remember" skill if they have it. A lasting fact (about a person, a project, the user) goes to memory_remember with its source; anything else to today's note ${dailyNotePattern(layout)} with vault_append (it can create the note).`,
     ...INSTRUCTIONS_TAIL,
   ].join("\n");
 }

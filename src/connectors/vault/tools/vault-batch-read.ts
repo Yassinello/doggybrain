@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { loadVaultYaml } from "../lib/yaml-safe";
 import { getCallerVaultBackend } from "../lib/scoped";
+import { rememberCallerRead } from "../lib/concurrency";
 
 export const vaultBatchReadSchema = {
   paths: z
@@ -61,6 +62,8 @@ export async function handleVaultBatchRead(params: { paths: string[] }) {
   const results = await Promise.allSettled(
     params.paths.map(async (path): Promise<BatchReadResult> => {
       const file = await vault.read(path);
+      // Lot A (WRT-01): this client has now read this version.
+      await rememberCallerRead(file);
       const { frontmatter, unreadable, body } = parseFrontmatter(file.content);
       return {
         path: file.path,

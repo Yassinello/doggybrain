@@ -40,7 +40,8 @@ export async function handleVaultRecent(params: {
           {
             count: results.length,
             ...(params.since ? { since: params.since } : {}),
-            notes: results,
+            // The version is internal (WRT-07 matches it with the last writer).
+            notes: results.map(({ version: _version, ...note }) => note),
           },
           null,
           2

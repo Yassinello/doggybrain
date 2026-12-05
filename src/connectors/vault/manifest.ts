@@ -1,3 +1,5 @@
+import { readVaultWriteSettings } from "@/core/vault-write-settings";
+import { publicRepoWarning } from "./lib/write-settings-admin";
 import { defineTool, type ConnectorManifest } from "@/core/types";
 import { vaultWriteSchema, handleVaultWrite } from "./tools/vault-write";
 import { vaultReadSchema, handleVaultRead } from "./tools/vault-read";
@@ -61,7 +63,12 @@ export const vaultConnector: ConnectorManifest = {
     if (choice.kind !== "github" || !choice.githubConfigured) {
       try {
         const h = await getVaultBackend().health();
-        return { ok: h.ok, message: h.message };
+        // WRT-06: a public repository publishes the AI clients' names.
+        const warning = publicRepoWarning(
+          await readVaultWriteSettings(),
+          h.details?.public === true
+        );
+        return { ok: h.ok, message: warning ? `${h.message}. ${warning}` : h.message };
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : "Vault unavailable" };
       }
@@ -72,7 +79,15 @@ export const vaultConnector: ConnectorManifest = {
       const res = await fetch(`https://api.github.com/repos/${repo}`, {
         headers: { Authorization: `token ${pat}` },
       });
-      if (res.ok) return { ok: true, message: `Connected to ${repo}` };
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as { private?: unknown } | null;
+        // WRT-06: a public repository publishes the AI clients' names.
+        const warning = publicRepoWarning(await readVaultWriteSettings(), data?.private === false);
+        return {
+          ok: true,
+          message: warning ? `Connected to ${repo}. ${warning}` : `Connected to ${repo}`,
+        };
+      }
       return { ok: false, message: `GitHub API ${res.status}: cannot access ${repo}` };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : "Cannot reach GitHub" };
@@ -83,7 +98,7 @@ export const vaultConnector: ConnectorManifest = {
       name: "vault_write",
       title: "Write a note",
       description:
-        "Create or update a note in the vault (Markdown, optional YAML frontmatter). A path without an extension gets '.md' added. Pass 'sha' from a previous vault_read to refuse the write if the note changed since.",
+        "Create or update a note in the vault (Markdown, optional YAML frontmatter). A path without an extension gets '.md' added. Pass 'sha' from a previous vault_read to refuse the write if the note changed since. Rewriting an existing note you have not read at its current version is refused once with its current content (merge, then write again; overwrite: true replaces it anyway).",
       schema: vaultWriteSchema,
       handler: async (args) => handleVaultWrite(args),
       destructive: true,
@@ -94,7 +109,7 @@ export const vaultConnector: ConnectorManifest = {
       name: "vault_read",
       title: "Read a note",
       description:
-        "Read a note from the vault. Returns the markdown body, parsed frontmatter (via js-yaml), and the note's sha (reusable for vault_write updates).",
+        "Read a note from the vault. Returns the markdown body, parsed frontmatter (via js-yaml), and the note's sha (reusable for vault_write updates). Reading counts: a note you read can then be rewritten without passing sha.",
       schema: vaultReadSchema,
       handler: async (args) => handleVaultRead(args),
       destructive: false,
@@ -120,7 +135,8 @@ export const vaultConnector: ConnectorManifest = {
     defineTool({
       name: "vault_delete",
       title: "Delete a note",
-      description: "Delete a note from the vault.",
+      description:
+        "Delete a note from the vault. Deleting a note you have not read at its current version is refused once with its current content (call again to confirm).",
       schema: vaultDeleteSchema,
       handler: async (args) => handleVaultDelete(args),
       destructive: true,
@@ -130,7 +146,7 @@ export const vaultConnector: ConnectorManifest = {
       name: "vault_move",
       title: "Move a note",
       description:
-        "Move or rename a note. Reads source, writes to new path, deletes original. Refuses when a note already exists at the destination, unless overwrite is true. Reports partial failures if delete fails after successful write.",
+        "Move or rename a note. Reads source, writes to new path, deletes original. Refuses when a note already exists at the destination, unless overwrite is true (and you read that note at its current version: else refused once with its content). Reports partial failures if delete fails after successful write.",
       schema: vaultMoveSchema,
       handler: async (args) => handleVaultMove(args),
       destructive: true,
@@ -155,7 +171,7 @@ export const vaultConnector: ConnectorManifest = {
       name: "vault_append",
       title: "Append to a note",
       description:
-        "Append content to an existing note without rewriting it. Reads the note, appends your content with a separator, and writes back in one operation. Ideal for journals, running logs, and accumulating ideas.",
+        "Append content to an existing note without rewriting it (no need to read it first). Reads the note, appends your content with a separator, and writes back in one operation, retrying if another client changed it meanwhile. create_if_missing: true creates the note when absent (safe when several clients do it at once). Ideal for journals, running logs, and accumulating ideas.",
       schema: vaultAppendSchema,
       handler: async (args) => handleVaultAppend(args),
       destructive: true,
@@ -175,7 +191,7 @@ export const vaultConnector: ConnectorManifest = {
       name: "vault_recent",
       title: "Recent notes",
       description:
-        "Get the N most recently modified notes in the vault (or a specific folder). Returns paths, change (commit) messages, and dates. Essential for weekly reviews and catching up on recent activity.",
+        "Get the N most recently modified notes in the vault (or a specific folder). Returns paths, change (commit) messages, dates, and who changed them (the AI client, when Doggybrain wrote it). Essential for weekly reviews and catching up on recent activity.",
       schema: vaultRecentSchema,
       handler: async (args) => handleVaultRecent(args),
       destructive: false,

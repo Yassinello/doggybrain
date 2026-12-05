@@ -1838,6 +1838,7 @@
     "pack": "vault",
     "schemaKeys": [
       "content",
+      "create_if_missing",
       "path",
       "separator"
     ],
@@ -1883,7 +1884,9 @@
     "pack": "vault",
     "schemaKeys": [
       "message",
-      "path"
+      "overwrite",
+      "path",
+      "sha"
     ],
     "destructive": true,
     "effect": "open",
@@ -1945,7 +1948,8 @@
     "name": "vault_read",
     "pack": "vault",
     "schemaKeys": [
-      "path"
+      "path",
+      "previous"
     ],
     "destructive": false,
     "annotations": {
@@ -2009,6 +2013,7 @@
       "content",
       "frontmatter",
       "message",
+      "overwrite",
       "path",
       "sha"
     ],

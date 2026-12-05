@@ -10,7 +10,14 @@
 import { createHash } from "node:crypto";
 
 type Entry = { sha: string; mode: string };
-type Commit = { tree: string; parents: string[]; message: string; date?: string };
+type Commit = {
+  tree: string;
+  parents: string[];
+  message: string;
+  date?: string;
+  /** Vault spec WRT-04: the author a Contents PUT / DELETE named. */
+  author?: { name: string; email: string };
+};
 
 interface FakeRepo {
   meta: {
@@ -232,6 +239,7 @@ export class FakeGitHub {
       }
       const content = Buffer.from(String(body!.content), "base64").toString("utf8");
       this.edit(repoName, { [path]: content }, String(body!.message ?? "put"));
+      this.setAuthor(repo, body);
       const newEntry = repo.trees.get(repo.commits.get(this.head(repo)!)!.tree)!.get(path)!;
       return json({ content: { path, sha: newEntry.sha } }, entry ? 200 : 201);
     }
@@ -239,9 +247,19 @@ export class FakeGitHub {
       if (!entry) return json({ message: "Not Found" }, 404);
       if (body?.sha !== entry.sha) return json({ message: "conflict" }, 409);
       this.edit(repoName, { [path]: null }, String(body!.message ?? "delete"));
+      this.setAuthor(repo, body);
       return json({ commit: {} });
     }
     return json({ message: "fake: unhandled contents method" }, 405);
+  }
+
+  /** The head commit records the author a Contents write named (WRT-04). */
+  private setAuthor(repo: FakeRepo, body: Record<string, unknown> | undefined): void {
+    const a = body?.author as { name?: unknown; email?: unknown } | undefined;
+    if (!a || typeof a.name !== "string" || typeof a.email !== "string") return;
+    const head = this.head(repo);
+    const c = head ? repo.commits.get(head) : undefined;
+    if (c) c.author = { name: a.name, email: a.email };
   }
 
   fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -354,7 +372,10 @@ export class FakeGitHub {
               message: c.message,
               tree: { sha: c.tree },
               ...(c.date
-                ? { committer: { date: c.date }, author: { name: "Owner", date: c.date } }
+                ? {
+                    committer: { date: c.date },
+                    author: { name: c.author?.name ?? "Owner", date: c.date },
+                  }
                 : {}),
             },
             parents: c.parents.map((p) => ({ sha: p })),

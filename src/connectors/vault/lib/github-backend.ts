@@ -23,7 +23,7 @@ import {
   vaultWrite,
 } from "./github";
 import { withGithubTarget, type GithubTarget } from "./github-target";
-import { VaultNotFoundError } from "@/core/connector-errors";
+import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
 import { computeStats, destinationExistsError, type DatedVaultBackend } from "./backend";
 
 export interface GithubVaultBackend extends DatedVaultBackend {
@@ -43,9 +43,19 @@ export function createGithubVaultBackend(target?: () => GithubTarget): GithubVau
     read: (path) => run(() => vaultRead(path)),
 
     write: (path, content, opts) =>
-      run(() => vaultWrite(path, content, opts?.message, opts?.expectedVersion)),
+      run(() =>
+        vaultWrite(path, content, opts?.message || opts?.ownerMessage, opts?.expectedVersion, {
+          author: opts?.author,
+          createOnly: opts?.createOnly,
+        })
+      ),
 
-    delete: (path, opts) => run(() => vaultDelete(path, opts?.message, opts?.expectedVersion)),
+    delete: (path, opts) =>
+      run(() =>
+        vaultDelete(path, opts?.message || opts?.ownerMessage, opts?.expectedVersion, {
+          author: opts?.author,
+        })
+      ),
 
     move: (from, to, opts) =>
       run(async () => {
@@ -62,9 +72,16 @@ export function createGithubVaultBackend(target?: () => GithubTarget): GithubVau
           if (!(error instanceof VaultNotFoundError)) throw error;
         }
         if (destSha && !opts?.overwrite) throw destinationExistsError(to);
-        await vaultWrite(to, source.content, opts?.message, destSha);
+        // Lot A (review): the destination replaced is the version the caller
+        // checked; the write below carries it, so GitHub enforces it too.
+        if (opts?.expectedDestVersion !== undefined && destSha !== opts.expectedDestVersion) {
+          throw new VaultConflictError(to);
+        }
+        const author = { author: opts?.author };
+        const message = opts?.message || opts?.ownerMessage;
+        await vaultWrite(to, source.content, message, destSha, author);
         try {
-          await vaultDelete(from, opts?.message, source.sha);
+          await vaultDelete(from, message, source.sha, author);
         } catch (error) {
           return { from, to, deleteError: toMsg(error) };
         }
@@ -96,7 +113,13 @@ export function createGithubVaultBackend(target?: () => GithubTarget): GithubVau
         ok: h.ok,
         backend: "github",
         message: h.ok ? "GitHub repository reachable" : `GitHub API error ${h.error ?? ""}`.trim(),
-        details: { patValid: h.patValid, repoAccessible: h.repoAccessible, rateLimit: h.rateLimit },
+        details: {
+          patValid: h.patValid,
+          repoAccessible: h.repoAccessible,
+          rateLimit: h.rateLimit,
+          // WRT-06: a public repository publishes the commit authors (the AI clients' names).
+          ...(h.private === false ? { public: true } : {}),
+        },
       };
     },
   };

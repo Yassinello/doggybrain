@@ -3,6 +3,7 @@ import yaml from "js-yaml";
 import { getCallerVaultBackend } from "../lib/scoped";
 import { ensureProvenance, noteProvenance, parseNoteFrontmatter } from "../lib/provenance";
 import { withMarkdownExtension } from "../lib/paths";
+import { writeConflictResult } from "../lib/concurrency";
 
 export const vaultWriteSchema = {
   path: z
@@ -15,7 +16,7 @@ export const vaultWriteSchema = {
     .string()
     .optional()
     .describe(
-      'Change message: the Git commit message on GitHub (default: "Update via Doggybrain")'
+      'Change message: the Git commit message on GitHub (default: "<client>: vault_write <path>")'
     ),
   frontmatter: z
     .record(z.string(), z.any())
@@ -27,6 +28,12 @@ export const vaultWriteSchema = {
     .describe(
       "Version (sha) of the note from a previous vault_read. The write is refused if the note changed since."
     ),
+  overwrite: z
+    .boolean()
+    .optional()
+    .describe(
+      "Replace an existing note even if you have not read its current version (default false: such a write is refused with the note's current content)"
+    ),
 };
 
 export async function handleVaultWrite(params: {
@@ -35,6 +42,7 @@ export async function handleVaultWrite(params: {
   message?: string | undefined;
   frontmatter?: Record<string, unknown> | undefined;
   sha?: string | undefined;
+  overwrite?: boolean | undefined;
 }) {
   let content = params.content;
 
@@ -76,10 +84,20 @@ export async function handleVaultWrite(params: {
   // B1: a note saved without extension is invisible to lists, stats and the
   // export — save `Notes/2026-11-15` as `Notes/2026-11-15.md`.
   const target = withMarkdownExtension(params.path);
-  const result = await getCallerVaultBackend().write(target.path, content, {
-    message: params.message,
-    expectedVersion: params.sha,
-  });
+  let result;
+  try {
+    result = await getCallerVaultBackend().write(target.path, content, {
+      message: params.message,
+      expectedVersion: params.sha,
+      tool: "vault_write",
+      ...(params.overwrite === true ? { overwrite: true } : {}),
+    });
+  } catch (err) {
+    // Lot A (WRT-01): refused with the note's current content.
+    const refused = writeConflictResult(err);
+    if (refused) return refused;
+    throw err;
+  }
 
   return {
     content: [
@@ -97,6 +115,8 @@ export async function handleVaultWrite(params: {
               : {}),
             // KV backend only: soft-limit warning (vault above 50 MB).
             ...(result.warning ? { warning: result.warning } : {}),
+            // Lot A: a version this client had not read was replaced.
+            ...(result.overwrote ? { overwrote: result.overwrote } : {}),
           },
           null,
           2

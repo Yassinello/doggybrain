@@ -14,6 +14,7 @@ import type { ResourceProvider, ResourceSpec, ResourceContent } from "@/core/res
 import { ResourceDispatchError } from "@/core/resources";
 import { validateVaultPath } from "./lib/paths";
 import { getCallerVaultBackend } from "./lib/scoped";
+import { rememberCallerRead } from "./lib/concurrency";
 import { noteAgent } from "./lib/provenance";
 import { frameText, untrustedFramingEnabled } from "@/core/untrusted-content";
 
@@ -73,6 +74,8 @@ export const vaultResources: ResourceProvider = {
     // AGT-08: refused outside the caller's read folders; a note written by
     // an Asks first client (`agent:`) is framed as untrusted data.
     const file = await getCallerVaultBackend().read(path);
+    // Lot A (WRT-01): this client has now read this version.
+    await rememberCallerRead(file);
     const framed = untrustedFramingEnabled() && noteAgent(file.content) !== null;
     return {
       uri,

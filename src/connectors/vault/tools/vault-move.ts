@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getCallerVaultBackend } from "../lib/scoped";
+import { writeConflictResult } from "../lib/concurrency";
 
 export const vaultMoveSchema = {
   from: z.string().describe("Current path, e.g. Notes/note.md"),
@@ -9,7 +10,7 @@ export const vaultMoveSchema = {
     .boolean()
     .optional()
     .describe(
-      "Replace the note already at the destination (default false: the move is refused when the destination exists)"
+      "Replace the note already at the destination (default false: the move is refused when the destination exists). The note replaced must have been read at its current version, else the move is refused once with its content."
     ),
 };
 
@@ -19,12 +20,20 @@ export async function handleVaultMove(params: {
   message?: string | undefined;
   overwrite?: boolean | undefined;
 }) {
-  const commitMsg = params.message || `Move ${params.from} → ${params.to} via Doggybrain`;
-
-  const result = await getCallerVaultBackend().move(params.from, params.to, {
-    message: commitMsg,
-    overwrite: params.overwrite === true,
-  });
+  let result;
+  try {
+    result = await getCallerVaultBackend().move(params.from, params.to, {
+      message: params.message,
+      // The pre-lot-A message, kept when commits are authored by the token owner.
+      ownerMessage: `Move ${params.from} → ${params.to} via Doggybrain`,
+      overwrite: params.overwrite === true,
+    });
+  } catch (err) {
+    // Lot A (WRT-01): the destination to replace was not read.
+    const refused = writeConflictResult(err);
+    if (refused) return refused;
+    throw err;
+  }
 
   if (result.deleteError !== undefined) {
     const msg = result.deleteError;
@@ -54,7 +63,13 @@ export async function handleVaultMove(params: {
       {
         type: "text" as const,
         text: JSON.stringify(
-          { success: true, action: "moved", from: params.from, to: params.to },
+          {
+            success: true,
+            action: "moved",
+            from: params.from,
+            to: params.to,
+            ...(result.overwrote ? { overwrote: result.overwrote } : {}),
+          },
           null,
           2
         ),
