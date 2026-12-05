@@ -453,11 +453,22 @@ export class FakeGitHub {
       const base = body!.base_tree ? repo.trees.get(String(body!.base_tree)) : new Map();
       if (!base) return json({ message: "base_tree not found" }, 422);
       const next = new Map(base);
-      for (const e of body!.tree as Array<{ path: string; mode: string; sha: string | null }>) {
-        if (e.sha === null) {
+      for (const e of body!.tree as Array<{
+        path: string;
+        mode: string;
+        sha?: string | null;
+        content?: string;
+      }>) {
+        if (typeof e.content === "string") {
+          // Like GitHub: a text entry creates its blob (UTF-8).
+          const buf = Buffer.from(e.content, "utf8");
+          const sha = blobSha(buf);
+          repo.blobs.set(sha, buf);
+          next.set(e.path, { sha, mode: e.mode });
+        } else if (e.sha === null) {
           if (!next.has(e.path)) return json({ message: `path ${e.path} not in tree` }, 422);
           next.delete(e.path);
-        } else {
+        } else if (typeof e.sha === "string") {
           if (!repo.blobs.has(e.sha)) return json({ message: `blob ${e.sha} missing` }, 422);
           next.set(e.path, { sha: e.sha, mode: e.mode });
         }
@@ -468,7 +479,18 @@ export class FakeGitHub {
       const tree = String(body!.tree);
       if (!repo.trees.has(tree)) return json({ message: "tree missing" }, 422);
       const parents = body!.parents as string[];
-      const c: Commit = { tree, parents, message: String(body!.message) };
+      this.clock += 1000;
+      const c: Commit = {
+        tree,
+        parents,
+        message: String(body!.message),
+        date: new Date(this.clock).toISOString(),
+      };
+      // WRT-04 / lot B: the author a Git Data commit names.
+      const a = body!.author as { name?: unknown; email?: unknown } | undefined;
+      if (a && typeof a.name === "string" && typeof a.email === "string") {
+        c.author = { name: a.name, email: a.email };
+      }
       const sha = objSha("commit", { ...c, n: repo.commits.size });
       repo.commits.set(sha, c);
       return json({ sha, html_url: `https://github.com/${repoName}/commit/${sha}` }, 201);

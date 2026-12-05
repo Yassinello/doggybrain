@@ -1880,6 +1880,22 @@
     }
   },
   {
+    "name": "vault_batch_write",
+    "pack": "vault",
+    "schemaKeys": [
+      "message",
+      "ops"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Change several notes at once",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "vault_delete",
     "pack": "vault",
     "schemaKeys": [

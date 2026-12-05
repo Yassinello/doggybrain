@@ -73,7 +73,8 @@ export interface AuditEvent {
    * tool_call: `started` (written before a non-read tool runs), `executed`,
    * `proposed` (it ran and only created a brain proposal: nothing written,
    * since U5 — older events say `executed`), `failed`, `refused`,
-   * `approval_requested`. approval: `created`,
+   * `approval_requested`, `batch_op` (lot B: one operation of a
+   * `vault_batch_write` that ran; `reason` says which). approval: `created`,
    * `approved`, `rejected`, `consumed`, `expired`, `refused`. proposal:
    * `created`, `decided`, `refused`, `conflict`. egress: `reached`.
    */
@@ -404,6 +405,8 @@ export function auditTargetOf(
   const a = args ?? {};
   if (typeof a.preview_id === "string") return `preview:${a.preview_id.slice(0, 64)}`;
   if (toolName.startsWith("vault_") || toolName === "save_article") {
+    // Lot B: a batch is traced by its size here, each operation by its own event.
+    if (Array.isArray(a.ops)) return `batch of ${a.ops.length}`;
     const from = typeof a.from === "string" ? a.from : undefined;
     const to = typeof a.to === "string" ? a.to : undefined;
     if (from && to) return `${from} → ${to}`;

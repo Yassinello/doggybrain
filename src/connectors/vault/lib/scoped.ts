@@ -8,7 +8,8 @@
  * enumerates the interface's keys, so a method added to it without a rule
  * fails the suite):
  *
- *   - `write`, `delete`, `move` (both ends) need the path inside a write
+ *   - `write`, `delete`, `move` (both ends) and each operation of `batch`
+ *     (lot B) need the path inside a write
  *     folder (`vaultWrite`) whenever the caller has one, and ALWAYS for an
  *     `assist` device (no folder = no write). An `assist` device can never
  *     write the memory folder or the profile note (rule 7), whatever its
@@ -48,6 +49,7 @@ import {
   assistBudgetLimit,
   budgetRefusalText,
   consumeBudget,
+  readBudgetUsage,
   type BudgetOutcome,
 } from "@/core/budgets";
 import {
@@ -74,10 +76,12 @@ import {
 import { decideToolAccess, type AccessGatedTool } from "@/core/tool-access";
 import { toolGateContext } from "@/core/tool-gate-context";
 import { shouldPropose } from "@/core/tool-rules";
-import { computeStats, type VaultBackend } from "./backend";
+import { computeStats, type BatchOptions, type VaultBackend, type VaultBatchOp } from "./backend";
+import { checkBatchShape, resolveAppends, sequentialBatch } from "./batch";
 import {
   attachRecentAuthors,
   createWriteGuard,
+  VaultBatchOpError,
   vaultWriterOf,
   type VaultWriter,
   type WriteGuardDeps,
@@ -164,6 +168,12 @@ export interface ScopedVaultDeps {
   consumeVaultWrite?: (deviceId: string, limit: number) => Promise<BudgetOutcome>;
   /** Lot A: the store and settings of the concurrency layer. Default: the tenant's. */
   writes?: WriteGuardDeps;
+  /**
+   * Lot B: today's `vaultWrites` already used (null: unknown), checked before
+   * a batch spends one per operation. Default: the budget counters (none
+   * when `consumeVaultWrite` is replaced).
+   */
+  vaultWritesUsed?: (deviceId: string) => Promise<number | null>;
 }
 
 function normalizeFolders(list: readonly string[] | null | undefined): string[] | null {
@@ -425,6 +435,32 @@ export function scopedVaultBackend(
     return p;
   }
 
+  const vaultWritesUsed =
+    deps.vaultWritesUsed ??
+    (deps.consumeVaultWrite
+      ? async () => null
+      : async (deviceId: string) => (await readBudgetUsage(deviceId)).vaultWrites);
+
+  /**
+   * Lot B (§5.1): a batch spends one `vaultWrites` per operation — all
+   * checked before the first one is spent, so a batch over today's limit is
+   * refused whole and costs nothing.
+   */
+  async function chargeWrites(n: number): Promise<void> {
+    if (!isAssist || n === 0) return;
+    const limit = s.vaultWritesLimit ?? assistBudgetLimit(null, "vaultWrites");
+    const used = await vaultWritesUsed(s.deviceId).catch(() => null);
+    if (used !== null && used + n > limit) {
+      throw new VaultZoneError(
+        `This batch needs ${n} vault writes and this client has ${Math.max(0, limit - used)} left today (daily limit ${limit}). Nothing was written: split the batch, or ask the owner to raise the limit in Doggybrain → Profiles.`
+      );
+    }
+    for (let i = 0; i < n; i++) {
+      const outcome = await consumeVaultWrite(s.deviceId, limit);
+      if (!outcome.ok) throw new VaultZoneError(budgetRefusalText("vaultWrites", outcome));
+    }
+  }
+
   async function chargeWrite(): Promise<void> {
     if (!isAssist) return;
     const limit = s.vaultWritesLimit ?? assistBudgetLimit(null, "vaultWrites");
@@ -501,6 +537,63 @@ export function scopedVaultBackend(
         return inner.move(f, t, o);
       };
       return guard ? guard.move(f, t, opts, perform) : perform(opts);
+    },
+
+    /**
+     * Lot B (§5.1): every operation goes through the checks of its
+     * single-note tool — paths, reorganisation, reservations (rule 7,
+     * B-01), write folders, read access to a move's source — then the
+     * concurrency rules (lot A), all before anything is written; a refusal
+     * names the operation (`VaultBatchOpError`). An `assist` client's notes
+     * are marked (rule 6) and one `vaultWrites` is spent per operation.
+     */
+    async batch(ops, opts) {
+      const checked: VaultBatchOp[] = [];
+      for (const [i, op] of ops.entries()) {
+        try {
+          if (op.op === "move") {
+            const f = await writePath(op.from);
+            const t = await writePath(op.to);
+            // As vault_move: a move copies its source — the caller must be able to read it.
+            if (zonedReads && !canReadPathSafe(f)) throw outside(`"${f}"`);
+            checked.push({ ...op, from: f, to: t });
+          } else {
+            checked.push({ ...op, path: await writePath(op.path) });
+          }
+        } catch (err) {
+          throw new VaultBatchOpError(i, op.op, err);
+        }
+      }
+      checkBatchShape(checked, (p) => {
+        try {
+          return normalizeZonePath(p);
+        } catch {
+          // silent-swallow-ok: compared as given (the storage refuses a bad path).
+          return p;
+        }
+      });
+      let charged = false;
+      const perform = async (changes: VaultBatchOp[], o: BatchOptions) => {
+        const ready = isAssist
+          ? await Promise.all(
+              changes.map(async (c) =>
+                c.op === "write" ? { ...c, content: await markForAssist(c.path, c.content) } : c
+              )
+            )
+          : changes;
+        if (!charged) {
+          await chargeWrites(ready.length);
+          charged = true;
+        }
+        return inner.batch ? inner.batch(ready, o) : sequentialBatch(inner, ready, o);
+      };
+      if (guard) {
+        return guard.batch(checked, opts, perform, {
+          atomic: typeof inner.batch === "function" && inner.kind !== "drive",
+        });
+      }
+      // No writer (no concurrency layer): appends resolved here, the marking needs the whole text.
+      return perform(await resolveAppends((p) => inner.read(p), checked), opts ?? {});
     },
 
     async list(folder) {

@@ -539,8 +539,14 @@ describe("WRT-02 — GitHub branch race", () => {
 describe("WRT-04/05/06 — commit author, message and trailers", () => {
   beforeEach(() => use("github"));
 
+  /** Every commit request: Contents PUT / DELETE, and Git Data commits (a move is one, lot B). */
   function puts() {
-    return gh.calls.filter((c) => c.method === "PUT" || c.method === "DELETE");
+    return gh.calls.filter(
+      (c) =>
+        c.method === "PUT" ||
+        c.method === "DELETE" ||
+        (c.method === "POST" && c.path.endsWith("/git/commits"))
+    );
   }
 
   it("default (no setting: existing instances too): author is the client, committer untouched, trailers, readable message", async () => {

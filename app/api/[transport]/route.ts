@@ -25,7 +25,13 @@ import {
   callerMetaUnavailableResponse,
   type CallerMeta,
 } from "@/core/token-scope";
-import { accessRefusalText, decideToolAccess } from "@/core/tool-access";
+import {
+  accessRefusalText,
+  composedRefusalText,
+  composedUnits,
+  decideComposedAccess,
+  decideToolAccess,
+} from "@/core/tool-access";
 import { isChannelAllowed } from "@/core/channel-access";
 import type { ConnectorChannel, ConnectorManifest } from "@/core/types";
 import { toolGateContext } from "@/core/tool-gate-context";
@@ -136,6 +142,25 @@ async function primeDynamicCaches(
 }
 
 /** Test-only: reset the prime cache. */
+
+/**
+ * Vault spec lot B: the arguments stored with a preview of `tool` (what an
+ * approved call runs), or none (unknown, expired, another tool: the
+ * approval gate then refuses the call).
+ */
+async function storedPreviewArgs(
+  tool: string,
+  previewId: unknown
+): Promise<Record<string, unknown>> {
+  const { getPreview, isApprovalId } = await import("@/core/approvals");
+  if (!isApprovalId(previewId)) return { ops: [] };
+  const rec = await getPreview(previewId).catch(() => null);
+  const args = rec && rec.tool === tool ? rec.payload.args : null;
+  return args && typeof args === "object" && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : { ops: [] };
+}
+
 export function __resetPrimeCacheForTests(): void {
   primeCache.clear();
 }
@@ -331,7 +356,25 @@ async function buildHandler(
               // Profiles v3 (§2): so does every call the gate puts under the
               // owner's approval, at any level.
               let assistRaw: Awaited<ReturnType<typeof tool.handler>> | null = null;
-              if (callMeta && isGatedCall(callMeta, tool, callGate, pack.manifest.id)) {
+              // Vault spec lot B (§5.1): a composed tool (vault_batch_write) is
+              // also gated as each single tool its call uses — the strictest wins.
+              // A call carrying the preview_id of such a tool runs what was
+              // approved: it is gated on the STORED operations, and always goes
+              // through the approval gate (the stored arguments run, once).
+              const fromPreview =
+                tool.composedOf !== undefined && typeof params.preview_id === "string";
+              const units = tool.composedOf
+                ? composedUnits(
+                    tool.composedOf.of(
+                      fromPreview ? await storedPreviewArgs(tool.name, params.preview_id) : params
+                    ),
+                    pack.manifest.tools
+                  )
+                : [];
+              if (
+                callMeta &&
+                (fromPreview || isGatedCall(callMeta, tool, callGate, pack.manifest.id, units))
+              ) {
                 const r = await runGatedToolCall({
                   tool,
                   connectorId: pack.manifest.id,
@@ -339,13 +382,16 @@ async function buildHandler(
                   params,
                   meta: callMeta,
                   gate: callGate,
+                  units,
+                  ...(fromPreview ? { forceApproval: true } : {}),
+                  ...(tool.approvalSummary ? { describe: tool.approvalSummary } : {}),
                   execute: (args) =>
                     runWithToolAccess({ connectorScope }, () => tool.handler(args)),
                 });
                 if (!r.executed) return r.result;
                 assistRaw = r.result;
               } else {
-                const decision = decideToolAccess(tool, callGate, pack.manifest.id);
+                const decision = decideComposedAccess(tool, callGate, pack.manifest.id, units);
                 if (!decision.allowed) {
                   auditCall("refused", { reason: decision.reason });
                   return {
@@ -353,9 +399,9 @@ async function buildHandler(
                       {
                         type: "text" as const,
                         text: JSON.stringify({
-                          error: accessRefusalText(
+                          error: composedRefusalText(
                             tool.name,
-                            decision.reason,
+                            decision,
                             callGate.access,
                             callMeta?.profileName ?? callMeta?.profileId
                           ),
@@ -445,7 +491,16 @@ async function buildHandler(
           // AGT-02 / Profiles v3 (§2.2): for this caller only, a tool the
           // transport puts under approval takes a `preview_id` (the manifest
           // — and the contract snapshot — are unchanged).
-          const transportGated = listing.approval;
+          // Lot B: a composed tool takes it as soon as one of its single tools
+          // is under approval for this caller.
+          const transportGated =
+            listing.approval ||
+            (tool.composedOf
+              ? composedUnits(tool.composedOf.tools, pack.manifest.tools).some((u) => {
+                  const d = decideToolAccess(u, gate, pack.manifest.id);
+                  return d.allowed && d.approval;
+                })
+              : false);
           server.registerTool(
             tool.name,
             {

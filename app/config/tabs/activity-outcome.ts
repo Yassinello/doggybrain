@@ -102,6 +102,8 @@ export function outcomeLabel(
     }
     if (o === "started") return { label: "Started", tone: "off" };
     if (o === "executed") return { label: "Done", tone: "ok" };
+    // Lot B: one operation of a batch that ran.
+    if (o === "batch_op") return { label: "Done", tone: "ok" };
   }
   if (ev.kind === "approval") {
     if (o === "created") {
@@ -237,6 +239,7 @@ const TOOL_PHRASES: Record<string, [string, string?]> = {
   vault_append: ["added to a note"],
   vault_delete: ["deleted a note"],
   vault_move: ["moved a note"],
+  vault_batch_write: ["changed several notes at once"],
   save_article: ["saved an article"],
   gmail_inbox: ["read your email"],
   gmail_read: ["read your email"],
@@ -258,6 +261,14 @@ const TOOL_PHRASES: Record<string, [string, string?]> = {
   drive_read: ["read a Drive file"],
   slack_send: ["sent a Slack message"],
   slack_send_dm: ["sent a Slack message"],
+};
+
+/** Lot B: one operation of a `vault_batch_write` (its audit reason). */
+const BATCH_OP_PHRASES: Record<string, string> = {
+  write: "wrote a note",
+  append: "added to a note",
+  move: "moved a note",
+  delete: "deleted a note",
 };
 
 const SENDS_RE = /_(send|reply|send_message|send_connection|send_inmail|create_post|comment_post)$/;
@@ -287,6 +298,8 @@ export function describeEvent(ev: ActivityEvent, actor: string, label?: string):
     if (o === "failed") return `${actor} tried to use ${tool}, which failed`;
     if (o === "approval_requested") return `${actor} asked your approval to use ${tool}`;
     if (o === "started") return `${actor} started ${tool}`;
+    if (o === "batch_op")
+      return `${actor} ${BATCH_OP_PHRASES[ev.reason ?? ""] ?? "changed a note"} (in a batch)`;
     if (o === "proposed" || label === "Proposed") return `${actor} ${toolPhrase(ev.tool, true)}`;
     return `${actor} ${toolPhrase(ev.tool)}`;
   }

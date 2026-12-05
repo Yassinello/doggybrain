@@ -25,7 +25,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { ToolResult } from "./types";
+import type { ApprovalSummaryOf, ToolResult } from "./types";
 import {
   APPROVAL_TTL_SECONDS,
   buildApprovalUrl,
@@ -710,6 +710,12 @@ export interface TransportGateSpec {
    * Default false.
    */
   linkToAgent?: boolean;
+  /**
+   * BAT-04: the tool's own readable text of the call (e.g. one line per
+   * operation of a batch) instead of one line per argument. The arguments
+   * stored and executed are unchanged (and stay in the details).
+   */
+  describe?: ApprovalSummaryOf;
 }
 
 /**
@@ -738,14 +744,23 @@ export async function gateTransportCall(
   const answered = await resolveInClientRetry(spec.tool, rest, run);
   if (answered) return answered;
   const shown = actionArgs(rest);
+  let described: ReturnType<ApprovalSummaryOf> | null = null;
+  if (spec.describe) {
+    try {
+      described = spec.describe(shown);
+    } catch {
+      // silent-swallow-ok: the owner then reads one line per argument (exact as well).
+      described = null;
+    }
+  }
   return offerApproval({
     tool: spec.tool,
     args: rest,
     summary: {
       account: null,
       recipient: `${spec.tool} (${spec.connector})`,
-      text: readableArguments(shown),
-      details: { arguments: shown },
+      text: described ? described.text : readableArguments(shown),
+      details: { ...(described?.details ?? {}), arguments: shown },
     },
     base: { preview: { tool: spec.tool, connector: spec.connector } },
     linkToAgent,

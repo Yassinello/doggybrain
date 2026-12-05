@@ -32,6 +32,7 @@ const EXPECTED_EFFECT: Record<string, ToolEffect> = {
   vault_write: "memory",
   vault_append: "memory",
   vault_move: "memory",
+  vault_batch_write: "memory",
   save_article: "memory",
   // outbound — reaches another person, or changes what others see.
   gmail_send: "outbound",
@@ -149,11 +150,11 @@ describe("AGT-01 — tool effects (contract)", () => {
     }
   });
 
-  it("AGT-01 / PRP-03 / MEM-02 / MEM-04 — the 46 destructive tools have the effect of the spec table", () => {
+  it("AGT-01 / PRP-03 / MEM-02 / MEM-04 — the 47 destructive tools have the effect of the spec table", () => {
     const actual = Object.fromEntries(
       tools.filter((t) => t.destructive).map((t) => [t.name, t.effect])
     );
-    expect(Object.keys(EXPECTED_EFFECT)).toHaveLength(46);
+    expect(Object.keys(EXPECTED_EFFECT)).toHaveLength(47);
     expect(actual).toEqual(EXPECTED_EFFECT);
   });
 

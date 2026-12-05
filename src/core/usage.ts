@@ -89,6 +89,21 @@ export function skillForUsage(toolName: string, packId: string, result: ToolResu
 /** Audit 2026-11 (A6): whether a successful call added a note to the user's notes. */
 export function addsNote(toolName: string, result: ToolResult): boolean {
   if (toolName === "vault_write") return jsonBody(result)?.action === "created";
+  if (toolName === "vault_batch_write") {
+    // Lot B: a batch adds to the notes when one of its operations created or appended.
+    const results = jsonBody(result)?.results;
+    return (
+      Array.isArray(results) &&
+      results.some(
+        (r: unknown) =>
+          !!r &&
+          typeof r === "object" &&
+          (r as { status?: unknown }).status === "applied" &&
+          ((r as { action?: unknown }).action === "created" ||
+            (r as { action?: unknown }).action === "appended")
+      )
+    );
+  }
   return NOTE_TOOLS.has(toolName);
 }
 

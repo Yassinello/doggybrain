@@ -100,7 +100,7 @@ src/
   core/           ← Framework-level code (types, registry, config, auth, logging)
   connectors/
     google/       ← Google Workspace connector (21 tools)
-    vault/        ← Memory Vault connector (13 tools; KV or GitHub backend)
+    vault/        ← Memory Vault connector (14 tools; KV or GitHub backend)
     browser/      ← Browser Automation connector (7 tools)
     slack/        ← Slack connector (7 tools)
     notion/       ← Notion connector (6 tools)
