@@ -2,6 +2,14 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.37](https://github.com/Yassinello/doggybrain/compare/v0.1.36...v0.1.37) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ui:** more side padding in the central panel ([#132](https://github.com/Yassinello/doggybrain/issues/132)) ([cb649f0](https://github.com/Yassinello/doggybrain/commit/cb649f0e9091fe842ff87f71153bc71953589d34))
+* **vault:** lot 0 of the vault spec + spec v2 ([#136](https://github.com/Yassinello/doggybrain/issues/136)) ([a5f8407](https://github.com/Yassinello/doggybrain/commit/a5f8407e79d3309bfffb3e6d672638f4b1d68223))
+
 ## [0.1.36](https://github.com/Yassinello/doggybrain/compare/v0.1.35...v0.1.36) (2026-12-01)
 
 
