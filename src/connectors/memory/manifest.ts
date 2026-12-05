@@ -1,4 +1,5 @@
 import { defineTool, type ConnectorManifest } from "@/core/types";
+import { memoryTargets } from "@/connectors/vault/lib/targets";
 import {
   handleMemoryForget,
   handleMemoryRecall,
@@ -38,6 +39,7 @@ export const memoryConnector: ConnectorManifest = {
       memoryWrite: true,
       effect: "memory",
       openWorld: false,
+      vaultTargets: memoryTargets,
     }),
     defineTool({
       name: "memory_recall",
@@ -62,6 +64,7 @@ export const memoryConnector: ConnectorManifest = {
       destructive: true,
       effect: "open",
       openWorld: false,
+      vaultTargets: memoryTargets,
     }),
   ],
 };

@@ -2,6 +2,8 @@
 
 import { useId, useState, type ReactNode } from "react";
 import { useVaultLayout } from "../use-vault-layout";
+import type { VaultRule } from "@/core/vault-rules";
+import { cleanRules, VaultRulesEditor, VaultRulesTester } from "../vault-rules-editor";
 import { BUDGETS_GLOSSARY, WORK_FOLDER_GLOSSARY } from "../../../components/glossary";
 import {
   APPROVAL_TTLS,
@@ -235,15 +237,19 @@ export function NotesBlock({
   mode,
   vaultRead,
   vaultWrite,
+  hideWorkFolder = false,
   onPatch,
 }: {
   mode: ProfileMode;
   vaultRead: string[] | null;
   vaultWrite: string[] | null;
+  /** RUL-09 (Asks first only). */
+  hideWorkFolder?: boolean;
   onPatch: (p: ProfilePatch) => void;
 }) {
   const folderId = useId();
   const folderHint = useId();
+  const hideHint = useId();
   const layout = useVaultLayout();
   return (
     <Block title="Notes" description="Which folders of your notes this profile reads and writes.">
@@ -286,12 +292,62 @@ export function NotesBlock({
           <p id={folderHint} className="mt-1 text-xs text-text-muted">
             {WORK_FOLDER_GLOSSARY.description} Leave it empty and it cannot write notes.
           </p>
+          {/* Vault spec lot D, RUL-09. */}
+          <label className="mt-3 flex items-start gap-2 text-sm text-text">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={hideWorkFolder}
+              aria-describedby={hideHint}
+              onChange={(e) => onPatch({ hideWorkFolder: e.target.checked })}
+              data-testid="hide-work-folder"
+            />
+            <span>Hide its work folder from other clients</span>
+          </label>
+          <p id={hideHint} className="mt-1 ml-6 text-xs text-text-muted">
+            Your other AI clients no longer find these notes when they search, list or browse (like
+            the {layout.agentsDir} folder); they can still open one by its exact path, shown as the
+            agent&apos;s work. You see everything here.
+          </p>
         </div>
       ) : (
         <p className="text-sm text-text-dim">
           Same as the mode ({modeLabel(mode)}): {WRITE_BY_MODE[mode]}.
         </p>
       )}
+    </Block>
+  );
+}
+
+/**
+ * Vault spec lot D (RUL-01, RUL-06): this profile's own vault path rules.
+ * They add to the instance's (Memory → Rules), which they can only tighten.
+ */
+export function VaultRulesBlock({
+  profileId,
+  vaultRules,
+  onPatch,
+}: {
+  profileId: string;
+  vaultRules: VaultRule[] | null | undefined;
+  onPatch: (p: ProfilePatch) => void;
+}) {
+  // The rows as typed; the draft gets them trimmed, empty notes dropped.
+  const [rows, setRows] = useState<VaultRule[]>(() => vaultRules ?? []);
+  const change = (next: VaultRule[]) => {
+    setRows(next);
+    const clean = cleanRules(next);
+    onPatch({ vaultRules: clean.length > 0 ? clean : null });
+  };
+  return (
+    <Block
+      title="Note rules"
+      description="Protect parts of your notes from this profile's clients only, on top of the rules of Memory → Rules (which apply to every client). The strictest rule wins: a profile rule can only tighten."
+    >
+      <VaultRulesEditor rules={rows} onChange={change} label="Rules of this profile" />
+      <div className="mt-3">
+        <VaultRulesTester profileId={profileId} profileRules={rows} />
+      </div>
     </Block>
   );
 }

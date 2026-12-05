@@ -44,6 +44,12 @@ import { getKnownConnectorIds, loadConnectorManifest } from "./registry";
 import { decideToolAccess, toolGroupKey, type AccessGatedTool } from "./tool-access";
 import { TOOL_RULES, isToolRule, ruleViolation, type ToolRule } from "./tool-rules";
 import { DEFAULT_PROFILE_NAME, defaultProfileName } from "./default-profile-name";
+import {
+  parseStoredVaultRules,
+  validateVaultRules,
+  VaultRulesError,
+  type VaultRule,
+} from "./vault-rules";
 
 export interface BrainProfile {
   id: string;
@@ -76,6 +82,17 @@ export interface BrainProfile {
    * is never stored as "client" for it.
    */
   approvalChannel?: "client" | "inbox";
+  /**
+   * Vault spec lot D (RUL-01): path rules of this profile, evaluated after
+   * the instance's (`settings:vaultRules`); they can only tighten them
+   * (src/core/vault-rules.ts). Absent = none.
+   */
+  vaultRules?: VaultRule[];
+  /**
+   * RUL-09 (Asks first only): the work folders are hidden from every other
+   * client like the agents folder (src/core/vault-hidden.ts). Absent = off.
+   */
+  hideWorkFolder?: boolean;
   origin: "builtin" | "owner" | "migration";
   createdAt: string;
   updatedAt: string;
@@ -235,6 +252,8 @@ export function parseBrainProfile(raw: string | null, id: string): BrainProfile 
     (p.approvalChannel === undefined ||
       p.approvalChannel === "client" ||
       p.approvalChannel === "inbox") &&
+    (p.vaultRules === undefined || parseStoredVaultRules(p.vaultRules) !== null) &&
+    (p.hideWorkFolder === undefined || typeof p.hideWorkFolder === "boolean") &&
     (p.origin === "builtin" || p.origin === "owner" || p.origin === "migration") &&
     typeof p.createdAt === "string" &&
     typeof p.updatedAt === "string";
@@ -267,6 +286,9 @@ export function parseBrainProfile(raw: string | null, id: string): BrainProfile 
   if (p.groupRules !== undefined && Object.keys(p.groupRules as object).length > 0) {
     out.groupRules = { ...(p.groupRules as Record<string, ToolRule>) };
   }
+  const vaultRules = p.vaultRules === undefined ? null : parseStoredVaultRules(p.vaultRules);
+  if (vaultRules && vaultRules.length > 0) out.vaultRules = vaultRules;
+  if (p.hideWorkFolder === true && out.mode === "assist") out.hideWorkFolder = true;
   return out;
 }
 
@@ -299,14 +321,19 @@ export async function getBrainProfile(id: string): Promise<BrainProfile | null> 
 /** Every readable profile, `default` first, then by creation date. */
 export async function listBrainProfiles(): Promise<BrainProfile[]> {
   const kv = store();
-  const keys = await kvScanAll(kv, `${BRAIN_PROFILE_KEY_PREFIX}*`);
+  const keys = (await kvScanAll(kv, `${BRAIN_PROFILE_KEY_PREFIX}*`)).filter((key) => {
+    if (!key.startsWith(BRAIN_PROFILE_KEY_PREFIX)) return false;
+    const id = key.slice(BRAIN_PROFILE_KEY_PREFIX.length);
+    return isBrainProfileId(id) && !RESERVED_IDS.has(id);
+  });
+  // One round trip for all of them when the store can (read on each listing
+  // of the vault for RUL-09, src/core/vault-hidden.ts).
+  const values = typeof kv.mget === "function" && keys.length > 0 ? await kv.mget(keys) : null;
   const out: BrainProfile[] = [];
   let hasDefault = false;
-  for (const key of keys) {
-    if (!key.startsWith(BRAIN_PROFILE_KEY_PREFIX)) continue;
+  for (const [i, key] of keys.entries()) {
     const id = key.slice(BRAIN_PROFILE_KEY_PREFIX.length);
-    if (!isBrainProfileId(id) || RESERVED_IDS.has(id)) continue;
-    const p = parseBrainProfile(await kv.get(key), id);
+    const p = parseBrainProfile(values ? (values[i] ?? null) : await kv.get(key), id);
     if (!p) continue;
     if (id === DEFAULT_BRAIN_PROFILE_ID) hasDefault = true;
     out.push(p);
@@ -408,9 +435,21 @@ async function approvalModeNow(): Promise<"link" | "confirm"> {
 export type BrainProfilePatch = Partial<
   Omit<
     BrainProfile,
-    "id" | "origin" | "createdAt" | "updatedAt" | "role" | "groupRules" | "approvalChannel"
+    | "id"
+    | "origin"
+    | "createdAt"
+    | "updatedAt"
+    | "role"
+    | "groupRules"
+    | "approvalChannel"
+    | "vaultRules"
+    | "hideWorkFolder"
   >
 > & {
+  /** Lot D: `null` or [] = no rule. */
+  vaultRules?: unknown;
+  /** RUL-09: `null` = off. */
+  hideWorkFolder?: boolean | null;
   role?: string | null;
   groupRules?: Record<string, ToolRule> | null;
   /** `null` = back to the default ("client"). */
@@ -433,6 +472,8 @@ const PATCH_FIELDS = new Set([
   "budgets",
   "approvalTtlSeconds",
   "approvalChannel",
+  "vaultRules",
+  "hideWorkFolder",
 ]);
 const IGNORED_FIELDS = new Set(["id", "origin", "createdAt", "updatedAt"]);
 
@@ -711,6 +752,33 @@ async function applyPatch(base: BrainProfile, patch: BrainProfilePatch): Promise
   }
   // Switching to Asks first drops an in-client choice (Inbox only).
   if (next.mode === "assist" && next.approvalChannel === "client") delete next.approvalChannel;
+  if (patch.vaultRules !== undefined) {
+    let rules: VaultRule[];
+    try {
+      rules = patch.vaultRules === null ? [] : validateVaultRules(patch.vaultRules);
+    } catch (err) {
+      if (err instanceof VaultRulesError) throw invalid(err.message, "vaultRules");
+      throw err;
+    }
+    if (rules.length > 0) next.vaultRules = rules;
+    else delete next.vaultRules;
+  }
+  if (patch.hideWorkFolder !== undefined) {
+    const h = patch.hideWorkFolder;
+    if (h !== null && typeof h !== "boolean") {
+      throw invalid("hideWorkFolder must be true or false.", "hideWorkFolder");
+    }
+    if (h === true && next.mode !== "assist") {
+      throw invalid(
+        "Only an Asks first profile has a work folder to hide from other clients.",
+        "hideWorkFolder"
+      );
+    }
+    if (h === true) next.hideWorkFolder = true;
+    else delete next.hideWorkFolder;
+  }
+  // RUL-09: the option belongs to Asks first (a mode change drops it).
+  if (next.mode !== "assist") delete next.hideWorkFolder;
   if (next.mode === "assist") {
     try {
       // AGT-08: never a write zone holding the memory folder or the profile note.

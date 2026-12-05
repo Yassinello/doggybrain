@@ -1,4 +1,12 @@
 import { readVaultWriteSettings } from "@/core/vault-write-settings";
+import {
+  saveArticleTargets,
+  vaultAppendTargets,
+  vaultBatchWriteTargets,
+  vaultDeleteTargets,
+  vaultMoveTargets,
+  vaultWriteTargets,
+} from "./lib/targets";
 import { publicRepoWarning } from "./lib/write-settings-admin";
 import { defineTool, type ConnectorManifest } from "@/core/types";
 import { vaultWriteSchema, handleVaultWrite } from "./tools/vault-write";
@@ -111,6 +119,7 @@ export const vaultConnector: ConnectorManifest = {
       destructive: true,
       memoryWrite: true,
       effect: "memory",
+      vaultTargets: vaultWriteTargets,
     }),
     defineTool({
       name: "vault_read",
@@ -148,6 +157,7 @@ export const vaultConnector: ConnectorManifest = {
       handler: async (args) => handleVaultDelete(args),
       destructive: true,
       effect: "open",
+      vaultTargets: vaultDeleteTargets,
     }),
     defineTool({
       name: "vault_move",
@@ -159,6 +169,7 @@ export const vaultConnector: ConnectorManifest = {
       destructive: true,
       memoryWrite: true,
       effect: "memory",
+      vaultTargets: vaultMoveTargets,
     }),
     defineTool({
       name: "save_article",
@@ -173,6 +184,7 @@ export const vaultConnector: ConnectorManifest = {
       egress: true,
       // TRU-01: fetches an arbitrary URL — open world, unlike the rest of the vault.
       openWorld: true,
+      vaultTargets: saveArticleTargets,
     }),
     defineTool({
       name: "vault_append",
@@ -184,6 +196,7 @@ export const vaultConnector: ConnectorManifest = {
       destructive: true,
       memoryWrite: true,
       effect: "memory",
+      vaultTargets: vaultAppendTargets,
     }),
     defineTool({
       name: "vault_batch_read",
@@ -206,6 +219,7 @@ export const vaultConnector: ConnectorManifest = {
       effect: "memory",
       composedOf: { tools: Object.keys(BATCH_UNIT_GATES), of: batchUnitTools },
       approvalSummary: describeVaultBatch,
+      vaultTargets: vaultBatchWriteTargets,
     }),
     defineTool({
       name: "vault_recent",

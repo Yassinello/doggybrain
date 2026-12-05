@@ -106,6 +106,8 @@ export function DevicePresetModal({
   /** A top-level vault folder already named like the bot. */
   const [found, setFound] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
+  /** RUL-09: "Hide its work folder from other clients" (null: the default, on outside the agents folder). */
+  const [hide, setHide] = useState<boolean | null>(null);
   /** A profile created by an earlier try that failed later: reused. */
   const [created, setCreated] = useState<BrainProfile | null>(null);
   const [usedProfile, setUsedProfile] = useState<string | null>(null);
@@ -161,6 +163,9 @@ export function DevicePresetModal({
 
   // What the field shows: the owner's edit, else the detected folder, else the preset's zone.
   const workFolder = folder ?? found ?? settings?.vaultWrite[0] ?? "";
+  // RUL-09: offered (pre-checked) when the work folder is outside the agents folder.
+  const outsideAgents = workFolder.trim() !== "" && !isAgentsPath(workFolder.trim(), layout);
+  const hideFolder = outsideAgents && (hide ?? true);
 
   /** The new Asks first profile with its work folder (checked first, then set on it). */
   const newProfile = async (): Promise<string> => {
@@ -184,7 +189,13 @@ export function DevicePresetModal({
       setCreated(p);
     }
     try {
-      await api(profileUrl(p.id), { method: "PATCH", body: { vaultWrite: [workFolder.trim()] } });
+      await api(profileUrl(p.id), {
+        method: "PATCH",
+        body: {
+          vaultWrite: [workFolder.trim()],
+          ...(hideFolder ? { hideWorkFolder: true } : {}),
+        },
+      });
     } catch (err) {
       throw new FolderError(toMsg(err));
     }
@@ -376,19 +387,35 @@ export function DevicePresetModal({
                       ? `Found an existing folder ${found} — it will keep writing there.`
                       : WORK_FOLDER_GLOSSARY.description}
                   </p>
-                  {!folderError &&
-                    workFolder.trim() &&
-                    !isAgentsPath(workFolder.trim(), layout) && (
-                      <p data-testid="folder-visible-hint">
-                        {WORK_FOLDER_GLOSSARY.outsideAgents(layout.agentsDir)}
-                      </p>
-                    )}
+                  {!folderError && outsideAgents && !hideFolder && (
+                    <p data-testid="folder-visible-hint">
+                      {WORK_FOLDER_GLOSSARY.outsideAgents(layout.agentsDir)}
+                    </p>
+                  )}
                   {folderError && (
                     <p role="alert" className="text-red">
                       {folderError}
                     </p>
                   )}
                 </div>
+                {outsideAgents && (
+                  <label className="mt-2 flex items-start gap-2 text-sm text-text">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={hideFolder}
+                      onChange={(e) => setHide(e.target.checked)}
+                      data-testid="preset-hide-folder"
+                    />
+                    <span>
+                      Hide its work folder from other clients
+                      <span className="block text-xs text-text-muted">
+                        Your other AI clients will not find these notes when they search or list, as
+                        for {layout.agentsDir}. You can change it on the profile&apos;s page.
+                      </span>
+                    </span>
+                  </label>
+                )}
               </div>
             )}
             {!isNew && choice && (

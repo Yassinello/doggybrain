@@ -43,7 +43,7 @@ import { DANGER, Dialog, DiffSummary } from "./dialog";
 import { ConfirmModeBanner, ModeCards } from "./modes";
 import { PermissionGrid } from "./permissions";
 import { AboutYouLine, InstructionsBlock } from "./instructions";
-import { AccountsBlock, LimitsBlock, NotesBlock, SkillsBlock } from "./scope";
+import { AccountsBlock, LimitsBlock, NotesBlock, SkillsBlock, VaultRulesBlock } from "./scope";
 import { ClientsBlock } from "./clients";
 import { ProfileApprovalChannel } from "../profile-approval-channel";
 
@@ -66,6 +66,8 @@ export function ProfileEditor({ id }: { id: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<ProfilePatch>({});
+  /** Bumped by "discard": the blocks that keep their own rows start again. */
+  const [resets, setResets] = useState(0);
   const [edits, setEdits] = useState<Record<string, ToolRule>>({});
   const [groupEdits, setGroupEdits] = useState<Record<string, ToolRule>>({});
   const [saving, setSaving] = useState(false);
@@ -207,6 +209,7 @@ export function ProfileEditor({ id }: { id: string }) {
 
   const discard = () => {
     setDraft({});
+    setResets((n) => n + 1);
     setEdits({});
     setGroupEdits({});
     setSaveError(null);
@@ -403,6 +406,13 @@ export function ProfileEditor({ id }: { id: string }) {
               mode={saved.mode}
               vaultRead={profile.vaultRead}
               vaultWrite={profile.vaultWrite}
+              hideWorkFolder={profile.hideWorkFolder === true}
+              onPatch={patch}
+            />
+            <VaultRulesBlock
+              key={`${saved.updatedAt}-${resets}`}
+              profileId={saved.id}
+              vaultRules={profile.vaultRules}
               onPatch={patch}
             />
             <SkillsBlock skillTags={profile.skillTags} onPatch={patch} />

@@ -33,6 +33,7 @@ import type { KVStore } from "./kv-store";
 import { getContextKVStore } from "./request-context";
 import { getConfig } from "./config-facade";
 import { bumpConfigRevision } from "./config-revision";
+import { isValidVaultRulesValue, VAULT_RULES_KEY } from "./vault-rules-store";
 import { emit } from "./events";
 import { toMsg } from "./error-utils";
 import { openStoredValue, resetCredentialHydration, sealStoredValue } from "./credential-store";
@@ -338,6 +339,11 @@ function readItems(
           kvCategory(k) !== category ||
           (category === "settings" && !isImportableSettingKey(k))
         ) {
+          ok = false;
+          break;
+        }
+        // Vault spec lot D: rules come in only when they validate.
+        if (k === VAULT_RULES_KEY && !isValidVaultRulesValue(v)) {
           ok = false;
           break;
         }

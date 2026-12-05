@@ -236,12 +236,36 @@ describe("Bot — step 1: the work folder", () => {
     expect(
       within(dialog).getByText("Found an existing folder Captain/ — it will keep writing there.")
     ).toBeTruthy();
+    // Vault spec lot D, RUL-09: outside Agents/, "Hide its work folder" is offered pre-checked.
+    const hide = within(dialog).getByTestId("preset-hide-folder") as HTMLInputElement;
+    expect(hide.checked).toBe(true);
+    expect(within(dialog).queryByText(HINT)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await within(dialog).findByText(/Step 2 of 3/)).toBeTruthy();
+    expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({
+      vaultWrite: ["Captain/"],
+      hideWorkFolder: true,
+    });
+  });
+
+  it("RUL-09: unchecking the option keeps the folder visible, and says so", async () => {
+    presetExtra = { existingFolder: "Captain/" };
+    const { dialog } = open();
+    const field = (await within(dialog).findByLabelText("Work folder")) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe("Captain/"));
+    fireEvent.click(within(dialog).getByTestId("preset-hide-folder"));
     expect(within(dialog).getByText(HINT)).toHaveTextContent(
       "they are still marked agent: and framed as untrusted when read."
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
     expect(await within(dialog).findByText(/Step 2 of 3/)).toBeTruthy();
     expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ vaultWrite: ["Captain/"] });
+  });
+
+  it("RUL-09: no option under Agents/ (already hidden by rule 8)", async () => {
+    const { dialog } = open();
+    await within(dialog).findByLabelText("Work folder");
+    expect(within(dialog).queryByTestId("preset-hide-folder")).toBeNull();
   });
 
   it("asks for a folder when the field is empty", async () => {

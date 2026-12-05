@@ -13,6 +13,7 @@ import {
 import type { ToolRule } from "@/core/tool-rules";
 import { deriveToolTitle } from "@/core/tool-annotations";
 import { hasDeviceName } from "@/core/device-name";
+import type { VaultRule } from "@/core/vault-rules";
 
 export type ProfileMode = AccessLevel;
 export type { ToolRule };
@@ -72,6 +73,10 @@ export interface BrainProfile {
   contextDocs: string[];
   vaultRead: string[] | null;
   vaultWrite: string[] | null;
+  /** Vault spec lot D: this profile's own path rules (stricter than the instance's). */
+  vaultRules?: VaultRule[] | null | undefined;
+  /** RUL-09 (Asks first): its work folder is hidden from the other clients. */
+  hideWorkFolder?: boolean | null | undefined;
   budgets: Budgets | null;
   approvalTtlSeconds: number | null;
   origin: "builtin" | "owner" | "migration";
@@ -145,6 +150,8 @@ export type ProfilePatch = Partial<
     | "contextDocs"
     | "vaultRead"
     | "vaultWrite"
+    | "vaultRules"
+    | "hideWorkFolder"
     | "budgets"
     | "approvalTtlSeconds"
   >

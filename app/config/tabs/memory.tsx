@@ -6,6 +6,7 @@ import { MemorySearchSection } from "./memory-search";
 import { MemoryStorageSection } from "./memory-storage";
 import { VaultFoldersSection } from "./memory-layout";
 import { VaultWritesSection } from "./memory-writes";
+import { VaultRulesSection } from "./memory-rules";
 import { useVaultLayout } from "./use-vault-layout";
 
 /**
@@ -31,6 +32,9 @@ import { useVaultLayout } from "./use-vault-layout";
  * are stored, moving them, Obsidian — `./memory-storage.tsx`; the folders of
  * the vault layout — `./memory-layout.tsx`),
  * `?section=storage`.
+ *
+ * Vault spec lot D (RUL-06): a fourth section, Rules (the instance's vault
+ * path rules and their tester — `./memory-rules.tsx`), `?section=rules`.
  *
  * UX 2026-12: the page says which storage it browses (database, GitHub,
  * Google Drive), and the empty states are honest: "no notes in your
@@ -618,12 +622,12 @@ function MemoryNotes({ onOpenStorage }: { onOpenStorage: () => void }) {
   );
 }
 
-type MemorySection = "notes" | "search" | "storage";
+type MemorySection = "notes" | "search" | "storage" | "rules";
 
 function initialSection(): MemorySection {
   if (typeof window === "undefined") return "notes";
   const s = new URLSearchParams(window.location.search).get("section");
-  return s === "search" || s === "storage" ? s : "notes";
+  return s === "search" || s === "storage" || s === "rules" ? s : "notes";
 }
 
 export function MemoryTab() {
@@ -643,6 +647,7 @@ export function MemoryTab() {
     ["notes", "Notes"],
     ["search", "Search"],
     ["storage", "Storage"],
+    ["rules", "Rules"],
   ];
   return (
     <div className="space-y-4">
@@ -673,6 +678,9 @@ export function MemoryTab() {
       <div role="tabpanel" id={`memory-panel-${section}`} aria-labelledby={`memory-tab-${section}`}>
         {section === "search" ? (
           <MemorySearchSection />
+        ) : section === "rules" ? (
+          /* Vault spec lot D (RUL-06): Memory → Rules. */
+          <VaultRulesSection />
         ) : section === "storage" ? (
           <div className="space-y-6">
             <MemoryStorageSection />

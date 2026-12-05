@@ -25,7 +25,9 @@ import {
   callerMetaUnavailableResponse,
   type CallerMeta,
 } from "@/core/token-scope";
+import { shouldPropose } from "@/core/tool-rules";
 import {
+  PROPOSAL_BACKED_TOOLS,
   accessRefusalText,
   composedRefusalText,
   composedUnits,
@@ -58,7 +60,8 @@ import {
 import { toMsg } from "@/core/error-utils";
 import { registerResources, type ResourceProvider } from "@/core/resources";
 import { toolAnnotations } from "@/core/tool-annotations";
-import { frameUntrustedResult } from "@/core/untrusted-content";
+import { frameUntrustedResult, runWithContentMarks } from "@/core/untrusted-content";
+import { callerHasApprovalRules, vaultRulesApproval } from "@/core/vault-rules-gate";
 import {
   getProtocolGeneration,
   protocolGenerationOf,
@@ -241,6 +244,12 @@ async function buildHandler(
   // resources, prompts, extensions and instructions reach this caller only
   // when it may call the tools that gate them (src/core/channel-access.ts).
   const disabledTools = await getDisabledTools();
+  // Vault spec lot D (RUL-02): a caller with an `approval` path rule may have
+  // any vault-writing call held for the owner — those tools take a
+  // `preview_id` for this caller (the manifest and the contract are unchanged).
+  const vaultApprovalListed = getCallerMeta()
+    ? await callerHasApprovalRules(getCallerMeta())
+    : false;
   const channelOpen = (manifest: ConnectorManifest, channel: ConnectorChannel): boolean =>
     isChannelAllowed(manifest, channel, gate, disabledTools);
 
@@ -361,8 +370,35 @@ async function buildHandler(
               // A call carrying the preview_id of such a tool runs what was
               // approved: it is gated on the STORED operations, and always goes
               // through the approval gate (the stored arguments run, once).
+              // Vault spec lot D (RUL-02): a call that would write a path under an
+              // `approval` rule goes through the same approval path; so does the
+              // call carrying the preview_id of such a call.
+              const vaultCheck =
+                callMeta && tool.vaultTargets
+                  ? await vaultRulesApproval(tool, params, callMeta)
+                  : null;
               const fromPreview =
-                tool.composedOf !== undefined && typeof params.preview_id === "string";
+                (tool.composedOf !== undefined || vaultCheck?.possible === true) &&
+                typeof params.preview_id === "string";
+              // A brain tool that proposes its change (Asks first, a Needs
+              // approval rule) writes nothing: the proposal is the approval.
+              const vaultApproval =
+                vaultCheck?.approval === true &&
+                !(PROPOSAL_BACKED_TOOLS.has(tool.name) && shouldPropose(tool.name, callMeta));
+              if (vaultApproval && callGate.approvalMode !== "link") {
+                auditCall("refused", { reason: "approval_needs_link_mode" });
+                return {
+                  content: [
+                    {
+                      type: "text" as const,
+                      text: JSON.stringify({
+                        error: `${tool.name} writes a note under a vault rule that needs the owner's approval, and this instance's approval mode (KEBAB_APPROVAL_MODE=confirm) cannot hold a change for approval. Nothing was done. The owner can change the rule in Doggybrain → Memory → Rules or the profile.`,
+                      }),
+                    },
+                  ],
+                  isError: true,
+                };
+              }
               const units = tool.composedOf
                 ? composedUnits(
                     tool.composedOf.of(
@@ -371,9 +407,13 @@ async function buildHandler(
                     pack.manifest.tools
                   )
                 : [];
+              // RUL-09: what the call read that must be framed (a hidden note).
+              const marks = { agent: false };
               if (
                 callMeta &&
-                (fromPreview || isGatedCall(callMeta, tool, callGate, pack.manifest.id, units))
+                (fromPreview ||
+                  vaultApproval ||
+                  isGatedCall(callMeta, tool, callGate, pack.manifest.id, units))
               ) {
                 const r = await runGatedToolCall({
                   tool,
@@ -383,10 +423,13 @@ async function buildHandler(
                   meta: callMeta,
                   gate: callGate,
                   units,
-                  ...(fromPreview ? { forceApproval: true } : {}),
+                  ...(fromPreview || vaultApproval ? { forceApproval: true } : {}),
                   ...(tool.approvalSummary ? { describe: tool.approvalSummary } : {}),
+                  ...(vaultCheck?.possible ? { vaultTargets: vaultCheck.targetsOf } : {}),
                   execute: (args) =>
-                    runWithToolAccess({ connectorScope }, () => tool.handler(args)),
+                    runWithContentMarks(marks, () =>
+                      runWithToolAccess({ connectorScope }, () => tool.handler(args))
+                    ),
                 });
                 if (!r.executed) return r.result;
                 assistRaw = r.result;
@@ -443,7 +486,9 @@ async function buildHandler(
                 raw = assistRaw;
               } else {
                 try {
-                  raw = await runWithToolAccess({ connectorScope }, () => tool.handler(params));
+                  raw = await runWithContentMarks(marks, () =>
+                    runWithToolAccess({ connectorScope }, () => tool.handler(params))
+                  );
                 } catch (err) {
                   auditCall("failed");
                   throw err;
@@ -454,7 +499,7 @@ async function buildHandler(
                 });
               }
               const result = frameUntrustedResult(tool.name, raw, {
-                externalContent: tool.externalContent,
+                externalContent: tool.externalContent || marks.agent,
               });
               // Kebab House phase 0 (USE-01): weekly usage counters —
               // names only, recorded after the response is sent. Audit
@@ -495,6 +540,7 @@ async function buildHandler(
           // is under approval for this caller.
           const transportGated =
             listing.approval ||
+            (vaultApprovalListed && tool.vaultTargets !== undefined) ||
             (tool.composedOf
               ? composedUnits(tool.composedOf.tools, pack.manifest.tools).some((u) => {
                   const d = decideToolAccess(u, gate, pack.manifest.id);

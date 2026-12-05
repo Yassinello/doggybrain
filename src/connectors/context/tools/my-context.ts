@@ -5,6 +5,7 @@ import { DEFAULT_CONTEXT_PATH } from "@/core/vault-layout";
 import { getCallerMeta } from "@/core/token-scope";
 import { shouldPropose } from "@/core/tool-rules";
 import { toMsg } from "@/core/error-utils";
+import { VaultConflictError } from "@/core/connector-errors";
 import {
   DEFAULT_PROFILE,
   MAX_PROFILE_BYTES,
@@ -270,10 +271,36 @@ export async function handleMyContextUpdate(args: {
         source: args.source ?? "",
       });
     }
-    await vault.write(path, next, {
-      message: "Update profile (my_context_update)",
+    // Vault spec lot D (RUL-01): the path rules of the instance and of the
+    // client's profile apply to the profile note too.
+    const { callerVaultRuleChecker, VaultRuleError } =
+      await import("@/connectors/vault/lib/scoped");
+    const rules = callerVaultRuleChecker(vault);
+    let opts: { expectedVersion?: string | undefined; createOnly?: boolean | undefined } = {
       expectedVersion: sha,
-    });
+    };
+    let forced: Awaited<ReturnType<NonNullable<typeof rules>["rulesOnWrite"]>>["forcedCreate"] =
+      null;
+    try {
+      if (rules) {
+        const ruled = await rules.rulesOnWrite(path, next, sha ? { expectedVersion: sha } : {});
+        opts = ruled.opts ?? {};
+        forced = ruled.forcedCreate;
+      }
+      await vault.write(path, next, { message: "Update profile (my_context_update)", ...opts });
+    } catch (err) {
+      const refused =
+        err instanceof VaultRuleError
+          ? err
+          : forced && err instanceof VaultConflictError
+            ? new VaultRuleError(
+                forced,
+                forced.mode === "append-only" ? "append-only-rewrite" : "exists"
+              )
+            : null;
+      if (refused) return profileError(new ProfileError(refused.message, "vault_rule"));
+      throw err;
+    }
     return text(`Updated About you, the note "${path}" in the vault (${mode}).`);
   }
 

@@ -170,6 +170,16 @@ export interface ToolDefinition {
    */
   approvalSummary?: ApprovalSummaryOf;
   /**
+   * Vault spec lot D (RUL-02): the vault paths a call would write, delete
+   * or move (both ends), from its arguments alone — a pure function. A path
+   * ending with "/" means "somewhere in this folder" (the name is computed
+   * by the tool, e.g. save_article). REQUIRED on every tool that writes the
+   * vault (contract test `vault-rules-coverage`): the transport routes a
+   * call that touches an `approval` path through the owner's approval, and
+   * the approved execution may write those paths only.
+   */
+  vaultTargets?: VaultTargetsOf;
+  /**
    * AGT-03 — dynamic tools only (API connections, Custom Tools): what the
    * tool is for an `assist` device, derived each time the manifest is built
    * from the store, whatever the stored `destructive` flag says. `"read"` is
@@ -184,6 +194,16 @@ export interface ComposedOf {
   tools: readonly string[];
   of: (args: Record<string, unknown>) => string[];
 }
+
+/** What `vaultTargets` knows besides the arguments: the vault layout of the call. */
+export interface VaultTargetContext {
+  memoryDir: string;
+  articlesDir: string;
+  contextPath: string;
+}
+
+/** See ToolDefinition.vaultTargets. */
+export type VaultTargetsOf = (args: Record<string, unknown>, ctx: VaultTargetContext) => string[];
 
 /** See ToolDefinition.approvalSummary. */
 export type ApprovalSummaryOf = (args: Record<string, unknown>) => {
@@ -219,6 +239,8 @@ export interface TypedToolDefinition<TSchema extends z.ZodRawShape> {
   composedOf?: ComposedOf;
   /** See ToolDefinition.approvalSummary. */
   approvalSummary?: ApprovalSummaryOf;
+  /** See ToolDefinition.vaultTargets. */
+  vaultTargets?: VaultTargetsOf;
   openWorld?: boolean;
   /**
    * Kebab House phase 3 (APP-02): tool `_meta`, e.g. the MCP Apps view

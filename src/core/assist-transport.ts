@@ -49,6 +49,7 @@ import {
 } from "./tool-access";
 import type { ApprovalSummaryOf, ToolResult } from "./types";
 import { isFailedResult } from "./usage";
+import { runWithApprovedVaultTargets } from "./vault-rules-store";
 import { toMsg } from "./error-utils";
 
 export interface GatedToolCall {
@@ -73,6 +74,12 @@ export interface GatedToolCall {
    * through the approval gate whatever its own arguments (the stored ones run).
    */
   forceApproval?: boolean;
+  /**
+   * Vault spec lot D (RUL-02): the vault paths of a set of arguments. Once
+   * the owner approved the call, its execution may write the paths of the
+   * STORED arguments under an `approval` rule (the scoped wrapper checks).
+   */
+  vaultTargets?: (args: Record<string, unknown>) => string[];
   /** Audit writer, for tests. Default: src/core/audit.ts. */
   writeAudit?: typeof writeAuditEvent;
 }
@@ -216,7 +223,10 @@ export async function runGatedToolCall(call: GatedToolCall): Promise<GatedToolCa
         params,
         async (stored) => {
           ran = true;
-          return call.execute(stored);
+          const targets = call.vaultTargets?.(stored);
+          return targets
+            ? runWithApprovedVaultTargets(targets, () => call.execute(stored))
+            : call.execute(stored);
         }
       );
       executed = ran;

@@ -1,4 +1,5 @@
 import { defineTool, type ConnectorManifest } from "@/core/types";
+import { myContextTargets } from "@/connectors/vault/lib/targets";
 import {
   myContextSchema,
   handleMyContext,
@@ -89,6 +90,7 @@ export const contextConnector: ConnectorManifest = {
       destructive: true,
       memoryWrite: true,
       effect: "memory",
+      vaultTargets: myContextTargets,
     }),
     // PRP-03 / PRP-05 (personal brain lot B) — the brain proposal queue.
     defineTool({

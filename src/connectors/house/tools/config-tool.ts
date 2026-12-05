@@ -7,6 +7,8 @@ import { getMainKey, listDevices, mainKeyRow, type DeviceRow } from "@/core/devi
 import { listBrainProfiles, MODE_LABELS, type BrainProfile } from "@/core/brain-profiles";
 import { readWeekUsage, recentWeeks, usageCountersEnabled, usageSegment } from "@/core/usage";
 import { listProfiles } from "@/core/profiles";
+import { readInstanceVaultRules } from "@/core/vault-rules-store";
+import type { VaultRule } from "@/core/vault-rules";
 import { getDisabledTools } from "@/core/tool-toggles";
 import {
   APPROVAL_TTL_SECONDS,
@@ -191,17 +193,35 @@ async function withMainKey(
   return { rows, main: { tokenId: main.tokenId, ...(await mainKeyCalls(row)) } };
 }
 
+/** RUL-07: how `get` explains the rules it lists. */
+export const VAULT_RULES_INFO =
+  "Vault path rules, read only: set by the owner in the dashboard (Memory → Rules for the instance, Profiles → Accounts & data for a profile), never proposed from a conversation. Within a list the first matching rule decides; between the instance and a profile the strictest wins (read-only > approval > create-only > append-only > open). hide_work_folder: that Asks first profile's work folder is hidden from the other clients' searches and listings, readable by explicit path.";
+
+function shownRules(rules: readonly VaultRule[]) {
+  return rules.map((r, i) => ({
+    rule: i + 1,
+    match: r.match,
+    mode: r.mode,
+    ...(r.note ? { note: r.note } : {}),
+  }));
+}
+
 async function handleGet(): Promise<ToolResult> {
   const scope = proposerScope();
   const rootOnly = getCurrentTenantId() === null;
-  const [cfg, devices, disabled, connectors, instructions, brainProfiles] = await Promise.all([
-    getInstanceConfigAsync(getCurrentTenantId()),
-    rootOnly ? listDevices().catch(() => [] as DeviceRow[]) : Promise.resolve([] as DeviceRow[]),
-    getDisabledTools(),
-    listConnectorStatuses().catch(() => []),
-    listProfiles().catch(() => []),
-    listBrainProfiles().catch(() => [] as BrainProfile[]),
-  ]);
+  const [cfg, devices, disabled, connectors, instructions, brainProfiles, vaultRules] =
+    await Promise.all([
+      getInstanceConfigAsync(getCurrentTenantId()),
+      rootOnly ? listDevices().catch(() => [] as DeviceRow[]) : Promise.resolve([] as DeviceRow[]),
+      getDisabledTools(),
+      listConnectorStatuses().catch(() => []),
+      listProfiles().catch(() => []),
+      listBrainProfiles().catch(() => [] as BrainProfile[]),
+      // RUL-07: the instance's path rules, read only (proposing them is not offered).
+      readInstanceVaultRules()
+        .then((r) => r.rules)
+        .catch(() => [] as VaultRule[]),
+    ]);
   const usable = devices.filter(
     (d) => d.label !== "corrupt entry" && !d.label.includes("(revoked")
   );
@@ -228,7 +248,14 @@ async function handleGet(): Promise<ToolResult> {
       mode: p.mode,
       mode_label: MODE_LABELS[p.mode],
       clients: visible.filter((d) => d.profileId === p.id).map((d) => d.tokenId),
+      // RUL-07: only when set, so a profile without them reads as before.
+      ...(p.vaultRules?.length ? { vault_rules: shownRules(p.vaultRules) } : {}),
+      ...(p.hideWorkFolder ? { hide_work_folder: true, work_folder: p.vaultWrite ?? [] } : {}),
     })),
+    ...(vaultRules.length > 0 ? { vault_rules: shownRules(vaultRules) } : {}),
+    ...(vaultRules.length > 0 || shownProfiles.some((p) => p.vaultRules?.length || p.hideWorkFolder)
+      ? { vault_rules_info: VAULT_RULES_INFO }
+      : {}),
     instructions: instructions.map((p) => p.name),
     disabled_tools: [...disabled].sort(),
     connectors: connectors.map((c) => ({
