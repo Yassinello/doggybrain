@@ -10,6 +10,13 @@ import { vaultMoveSchema, handleVaultMove } from "./tools/vault-move";
 import { saveArticleSchema, handleSaveArticle } from "./tools/save-article";
 import { vaultAppendSchema, handleVaultAppend } from "./tools/vault-append";
 import { vaultBatchReadSchema, handleVaultBatchRead } from "./tools/vault-batch-read";
+import {
+  BATCH_UNIT_GATES,
+  batchUnitTools,
+  describeVaultBatch,
+  handleVaultBatchWrite,
+  vaultBatchWriteSchema,
+} from "./tools/vault-batch-write";
 import { vaultRecentSchema, handleVaultRecent } from "./tools/vault-recent";
 import { vaultStatsSchema, handleVaultStats } from "./tools/vault-stats";
 import { vaultBacklinksSchema, handleVaultBacklinks } from "./tools/vault-backlinks";
@@ -146,7 +153,7 @@ export const vaultConnector: ConnectorManifest = {
       name: "vault_move",
       title: "Move a note",
       description:
-        "Move or rename a note. Reads source, writes to new path, deletes original. Refuses when a note already exists at the destination, unless overwrite is true (and you read that note at its current version: else refused once with its content). Reports partial failures if delete fails after successful write.",
+        "Move or rename a note. Refuses when a note already exists at the destination, unless overwrite is true (and you read that note at its current version: else refused once with its content). On GitHub the move is one commit (never a copy left behind); on the Doggybrain storage it reports partial_move if the original could not be removed. To move several notes at once, use vault_batch_write.",
       schema: vaultMoveSchema,
       handler: async (args) => handleVaultMove(args),
       destructive: true,
@@ -186,6 +193,19 @@ export const vaultConnector: ConnectorManifest = {
       schema: vaultBatchReadSchema,
       handler: async (args) => handleVaultBatchRead(args),
       destructive: false,
+    }),
+    defineTool({
+      name: "vault_batch_write",
+      title: "Change several notes at once",
+      description:
+        "Write, append to, move and delete several notes in one call (1 to 50 operations, 2 MB of content, each path once). All or nothing on GitHub (one commit) and the Doggybrain storage; on Google Drive the operations run in order and stop at the first error (atomic: false, a status per operation; calling again with the same operations is safe). Every operation follows the rules of its single tool (vault_write, vault_append, vault_move, vault_delete): a note you have not read at its current version is refused with its content, and nothing is written; merge, then call again. Use it to reorganise, rename, or apply a fix to several notes.",
+      schema: vaultBatchWriteSchema,
+      handler: async (args) => handleVaultBatchWrite(args),
+      destructive: true,
+      memoryWrite: true,
+      effect: "memory",
+      composedOf: { tools: Object.keys(BATCH_UNIT_GATES), of: batchUnitTools },
+      approvalSummary: describeVaultBatch,
     }),
     defineTool({
       name: "vault_recent",

@@ -155,6 +155,21 @@ export interface ToolDefinition {
    */
   approval?: "own";
   /**
+   * Vault spec lot B (§5.1): the tool runs operations of single tools of
+   * its connector (`vault_batch_write`: vault_write, vault_append,
+   * vault_move, vault_delete). `tools` lists every tool it may use, `of`
+   * those one call uses. The gate applies the strictest of the tool's own
+   * rule and theirs: one refused ⇒ the call is refused; one under the
+   * owner's approval ⇒ the call is, once for all its operations.
+   */
+  composedOf?: ComposedOf;
+  /**
+   * BAT-04: what the owner reads when the transport puts a call under
+   * approval (instead of one line per argument); the stored arguments are
+   * still what runs.
+   */
+  approvalSummary?: ApprovalSummaryOf;
+  /**
    * AGT-03 — dynamic tools only (API connections, Custom Tools): what the
    * tool is for an `assist` device, derived each time the manifest is built
    * from the store, whatever the stored `destructive` flag says. `"read"` is
@@ -163,6 +178,18 @@ export interface ToolDefinition {
    */
   dynamicEffect?: "read" | "open";
 }
+
+/** See ToolDefinition.composedOf. */
+export interface ComposedOf {
+  tools: readonly string[];
+  of: (args: Record<string, unknown>) => string[];
+}
+
+/** See ToolDefinition.approvalSummary. */
+export type ApprovalSummaryOf = (args: Record<string, unknown>) => {
+  text: string;
+  details?: Record<string, unknown>;
+};
 
 /**
  * Typed tool definition input — used by `defineTool()` to give handler
@@ -188,6 +215,10 @@ export interface TypedToolDefinition<TSchema extends z.ZodRawShape> {
   egress?: boolean;
   /** See ToolDefinition.approval. */
   approval?: "own";
+  /** See ToolDefinition.composedOf. */
+  composedOf?: ComposedOf;
+  /** See ToolDefinition.approvalSummary. */
+  approvalSummary?: ApprovalSummaryOf;
   openWorld?: boolean;
   /**
    * Kebab House phase 3 (APP-02): tool `_meta`, e.g. the MCP Apps view

@@ -10,6 +10,7 @@
  * (VaultNotFoundError / VaultAuthError).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { FakeGitHub } from "../../../../../tests/helpers/fake-github";
 
 const fetchMock = vi.fn();
 
@@ -198,38 +199,33 @@ describe("Phase 50 / COV-04 — vault/lib/github.ts", () => {
     });
   });
 
-  describe("2026-11 audit — move never overwrites silently (B2)", () => {
-    const file = (path: string, sha: string, content: string) =>
-      okResponse({
-        path,
-        name: path.split("/").pop(),
-        sha,
-        size: content.length,
-        content: Buffer.from(content).toString("base64"),
-      });
+  describe("2026-11 audit — move never overwrites silently (B2), one commit (lot B, BAT-03)", () => {
+    function fake(files: Record<string, string>) {
+      const gh = new FakeGitHub();
+      gh.addRepo("owner/repo");
+      gh.edit("owner/repo", files, "seed");
+      fetchMock.mockImplementation((url: string, init?: RequestInit) => gh.fetch(url, init));
+      gh.calls = [];
+      return gh;
+    }
 
-    it("refuses when the destination exists: no PUT, no DELETE", async () => {
-      fetchMock.mockResolvedValueOnce(file("a.md", "s1", "a"));
-      fetchMock.mockResolvedValueOnce(file("b.md", "s2", "b"));
+    it("refuses when the destination exists: nothing written", async () => {
+      const gh = fake({ "a.md": "a", "b.md": "b" });
       const { githubVaultBackend } = await import("../github-backend");
       await expect(githubVaultBackend.move("a.md", "b.md")).rejects.toThrow(/already exists/);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(gh.writes()).toEqual([]);
     });
 
-    it("overwrite: true replaces it, reusing the destination sha", async () => {
-      fetchMock.mockResolvedValueOnce(file("a.md", "s1", "a"));
-      fetchMock.mockResolvedValueOnce(file("b.md", "s2", "b"));
-      fetchMock.mockResolvedValueOnce(okResponse({ content: { path: "b.md", sha: "s3" } }));
-      fetchMock.mockResolvedValueOnce(okResponse({}));
+    it("overwrite: true replaces it in one commit (tree + commit + fast-forward)", async () => {
+      const gh = fake({ "a.md": "a", "b.md": "b" });
       const { githubVaultBackend } = await import("../github-backend");
       expect(await githubVaultBackend.move("a.md", "b.md", { overwrite: true })).toEqual({
         from: "a.md",
         to: "b.md",
       });
-      const put = fetchMock.mock.calls[2]!;
-      expect((put[1] as RequestInit).method).toBe("PUT");
-      expect(JSON.parse(String((put[1] as RequestInit).body)).sha).toBe("s2");
-      expect((fetchMock.mock.calls[3]![1] as RequestInit).method).toBe("DELETE");
+      expect(gh.writes().map((c) => c.method)).toEqual(["POST", "POST", "PATCH"]);
+      const files = gh.files("owner/repo", gh.getRef("owner/repo", "heads/main")!);
+      expect(files).toEqual({ "b.md": "a" });
     });
   });
 

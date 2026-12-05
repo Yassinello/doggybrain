@@ -134,7 +134,11 @@ export function isReservedForAssist(path: string, layouts: ZoneLayouts): boolean
 /** Under the memory folder (the facts of `memory_remember`), case-insensitively. */
 export function isMemoryPath(path: string, layouts: ZoneLayouts): boolean {
   const p = lower(path);
-  return layoutsOf(layouts).some((l) => p.startsWith(lower(l.memoryDir)));
+  return layoutsOf(layouts).some((l) => {
+    const dir = lower(l.memoryDir);
+    // The folder itself too ("Memory", no slash): a note there would take its place.
+    return p.startsWith(dir) || (dir.endsWith("/") && p === dir.replace(/\/+$/, ""));
+  });
 }
 
 /** The profile note of one of the layouts (see `isProfileNotePath`). */

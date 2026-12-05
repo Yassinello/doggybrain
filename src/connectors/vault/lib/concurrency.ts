@@ -65,7 +65,7 @@
  * `Doggybrain-Client: <id>` / `Doggybrain-Tool: <tool>`. "The token owner":
  * exactly the messages and author of before (no client name anywhere).
  */
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
 import { getContextKVStore } from "@/core/request-context";
 import type { KVStore } from "@/core/kv-store";
@@ -73,23 +73,33 @@ import { frameText, untrustedFramingEnabled } from "@/core/untrusted-content";
 import { getSigningSecret } from "@/core/signing-secret";
 import { deviceDisplayName, hasDeviceName } from "@/core/device-name";
 import { BRAND } from "@/core/constants/brand";
+import { toMsg } from "@/core/error-utils";
 import { recordAuditEvent } from "@/core/audit";
 import { getCallerMeta, type CallerMeta } from "@/core/token-scope";
 import { readVaultWriteSettings, type VaultWriteSettings } from "@/core/vault-write-settings";
-import type {
-  CommitAuthor,
-  MoveOptions,
-  MoveResult,
-  OverwroteInfo,
-  RecentNote,
-  VaultBackend,
-  VaultBackendKind,
-  VaultFile,
-  WriteOptions,
-  WriteResult,
+import {
+  destinationExistsError,
+  VaultBatchConflictError,
+  VaultPathKindError,
+  type BatchOptions,
+  type CommitAuthor,
+  type MoveOptions,
+  type MoveResult,
+  type OverwroteInfo,
+  type RecentNote,
+  type VaultBackend,
+  type VaultBackendKind,
+  type VaultBatchOp,
+  type VaultBatchOpResult,
+  type VaultBatchOutcome,
+  type VaultFile,
+  type WriteOptions,
+  type WriteResult,
 } from "./backend";
+import { APPEND_SEPARATOR, appendedNote, batchOpPaths, batchOpTarget } from "./batch";
 import { hasUnreadableFrontmatter, noteAgent, noteProvenance } from "./provenance";
 import {
+  BATCH_RETRY_KEY_PREFIX,
   LAST_WRITER_KEY_PREFIX,
   pathHash,
   previousKey,
@@ -102,6 +112,8 @@ export const PREVIOUS_MAX = 3;
 export const SEEN_TTL_SECONDS = 7 * 24 * 3600;
 export const LAST_WRITER_TTL_SECONDS = 30 * 24 * 3600;
 export const PREVIOUS_TTL_SECONDS = 7 * 24 * 3600;
+/** Lot B (Drive): how long a batch that stopped partway can be sent again as a replay. */
+export const BATCH_RETRY_TTL_SECONDS = 3600;
 /** A refusal carries the whole note up to this size, else an excerpt. */
 export const CONFLICT_CONTENT_MAX_BYTES = 20 * 1024;
 const EXCERPT_CHARS = 4000;
@@ -191,6 +203,19 @@ export async function publicClientId(
 
 export function seenKey(writer: Pick<VaultWriter, "key">, path: string): string {
   return `${SEEN_KEY_PREFIX}${writer.key}:${pathHash(path)}`;
+}
+
+/**
+ * Lot B (Drive): the marker of a batch that stopped partway, per client and
+ * per batch (a hash of its operations). Only while it exists is the same
+ * batch sent again a replay: ops found applied by this client are skipped.
+ */
+export function batchRetryKey(
+  writer: Pick<VaultWriter, "key">,
+  ops: readonly VaultBatchOp[]
+): string {
+  const hash = createHash("sha256").update(JSON.stringify(ops), "utf8").digest("hex");
+  return `${BATCH_RETRY_KEY_PREFIX}${writer.key}:${hash.slice(0, 32)}`;
 }
 
 function lastWriterKey(path: string): string {
@@ -469,6 +494,67 @@ export function frameNoteIfUntrusted(path: string, content: string, full = conte
 const UNREADABLE_CONDUCT =
   "This note is outside this client's read folders: Doggybrain does not show it. It can only be replaced or deleted with overwrite: true; the owner sets the folders in Doggybrain → Profiles (Accounts & data).";
 
+const BATCH_UNSHOWN_CONDUCT =
+  "Several notes of this batch were refused: this one is not shown, to keep the answer short. Read it with vault_read or vault_batch_read, then call vault_batch_write again.";
+
+/** Lot B: a batch shows at most this much refused text in all (each note: 20 KB at most). */
+export const BATCH_CONFLICT_CONTENT_MAX_BYTES = 100 * 1024;
+
+/**
+ * Vault spec §5.1 / WRT-01: a batch refused because some of its notes were
+ * not read at their current version, or changed: nothing was written. One
+ * entry per refused operation, each a lot A refusal (content counted as
+ * read when shown whole): calling the same batch again goes through.
+ */
+export class VaultBatchWriteConflictError extends VaultConflictError {
+  constructor(
+    readonly conflicts: Array<{
+      index: number;
+      op: VaultBatchOp["op"];
+      error: VaultWriteConflictError;
+    }>
+  ) {
+    super(conflicts.map((c) => c.error.details.path).join(", "));
+    this.name = "VaultBatchWriteConflictError";
+  }
+}
+
+/** Lot B: one operation of a batch refused for another reason (missing note, destination taken). */
+export class VaultBatchOpError extends Error {
+  constructor(
+    readonly index: number,
+    readonly op: VaultBatchOp["op"],
+    readonly reason: unknown
+  ) {
+    super(toMsg(reason));
+    this.name = "VaultBatchOpError";
+  }
+}
+
+/** The text of a note without its frontmatter block. */
+function bodyText(content: string): string {
+  if (!content.startsWith("---")) return content.trim();
+  const end = content.indexOf("\n---", 3);
+  return (end === -1 ? content : content.slice(end + 4)).trim();
+}
+
+/** WRT-05 for a batch: its first note, and how many more. */
+export function batchCommitTarget(ops: readonly VaultBatchOp[]): string {
+  const first = ops[0] ? batchOpTarget(ops[0]) : "";
+  return ops.length > 1 ? `${first} +${ops.length - 1}` : first;
+}
+
+const BATCH_TOOL = "vault_batch_write";
+/** Lot B: notes of a batch read at once before planning. */
+const BATCH_READ_CONCURRENCY = 8;
+/** Lot B: an atomic batch that lost a race on appended notes only is planned again (4 attempts). */
+const BATCH_APPEND_BACKOFF_MS = [200, 400, 800] as const;
+let batchSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Tests: no real wait between attempts. */
+export function __setBatchSleepForTests(fn: ((ms: number) => Promise<void>) | null): void {
+  batchSleep = fn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+}
+
 function conductFor(
   op: "write" | "delete" | "move",
   reason: ConflictReason,
@@ -522,6 +608,20 @@ export interface WriteGuard {
     opts: MoveOptions | undefined,
     perform: (opts: MoveOptions) => Promise<MoveResult>
   ): Promise<MoveResult>;
+  /**
+   * Lot B (§5.1): the concurrency rules of each operation of a batch, all
+   * checked before anything is written (`VaultBatchWriteConflictError`,
+   * `VaultBatchOpError`); `perform` gets the operations as the storage
+   * applies them (appends resolved, versions expected set). `atomic: false`
+   * (Google Drive): an operation found already applied by this client (a
+   * batch replayed after a partial failure) is reported, not done again.
+   */
+  batch(
+    ops: VaultBatchOp[],
+    opts: BatchOptions | undefined,
+    perform: (ops: VaultBatchOp[], opts: BatchOptions) => Promise<VaultBatchOutcome>,
+    mode: { atomic: boolean }
+  ): Promise<VaultBatchOutcome>;
   /** WRT-07: the client as the author of notes listed by `vault_recent` (KV, Drive). */
   recent(notes: RecentNote[]): Promise<RecentNote[]>;
   /** The id published in this client's commits. */
@@ -594,7 +694,9 @@ export function createWriteGuard(
     op: "write" | "delete" | "move",
     path: string,
     reason: ConflictReason,
-    known?: VaultFile | null
+    known?: VaultFile | null,
+    /** Lot B: false once a batch's refusals already show enough text (not counted as read). */
+    show = true
   ): Promise<VaultWriteConflictError> {
     // Security review: nothing of a note outside the caller's read folders.
     if (!canRead(path)) {
@@ -611,6 +713,18 @@ export function createWriteGuard(
     }
     const kv = kvOf();
     const current = known !== undefined ? known : await readCurrent(path).catch(() => null);
+    if (current && !show) {
+      return new VaultWriteConflictError({
+        path,
+        reason,
+        current_sha: current.sha,
+        last_change: null,
+        content: null,
+        content_truncated: false,
+        counted_as_read: false,
+        conduct: BATCH_UNSHOWN_CONDUCT,
+      });
+    }
     let lastChange: WriteConflictDetails["last_change"] = null;
     if (current) {
       const lw = await lastWriterOf(kv, path).catch(() => null);
@@ -854,9 +968,408 @@ export function createWriteGuard(
       return overwrote ? { ...result, overwrote: overwrote.info } : result;
     },
 
+    batch,
     recent: (notes) => attachRecentAuthors(notes, inner.kind, kvOf, settings),
     publicId,
   };
+
+  // ── Lot B: a batch ──────────────────────────────────────────────────
+
+  interface Planned {
+    index: number;
+    op: VaultBatchOp;
+    /** What the storage applies; null: found already applied (replay). */
+    change: VaultBatchOp | null;
+    /** The version this client had read before (bookkeeping). */
+    seenBefore: string | null;
+    /** The note before the operation (a move: its source). */
+    before: VaultFile | null;
+    overwrote?: Awaited<ReturnType<typeof overwriting>>;
+    /** Replay: the version found. */
+    alreadySha?: string;
+  }
+
+  interface Refused {
+    index: number;
+    op: VaultBatchOp["op"];
+    kind: "write" | "delete" | "move";
+    path: string;
+    reason: ConflictReason;
+    current: VaultFile | null;
+  }
+
+  /** This client wrote the note's current version (replay detection). */
+  async function wroteLast(path: string, version: string): Promise<boolean> {
+    const lw = await lastWriterOf(kvOf(), path).catch(() => null);
+    return lw !== null && lw.client === writer.id && lw.version === version;
+  }
+
+  async function planBatch(
+    ops: readonly VaultBatchOp[],
+    s: VaultWriteSettings,
+    replay: boolean
+  ): Promise<Planned[]> {
+    const kv = kvOf();
+    const planned: Planned[] = [];
+    const refused: Refused[] = [];
+    // Every note the batch touches, read a few at a time (a batch of 50 moves
+    // reads 100 notes: one after the other, it would take most of a call).
+    const paths = [...new Set(ops.flatMap((op) => batchOpPaths(op)))];
+    const found = new Map<string, Promise<VaultFile | null>>();
+    for (let k = 0; k < paths.length; k += BATCH_READ_CONCURRENCY) {
+      const chunk = paths.slice(k, k + BATCH_READ_CONCURRENCY);
+      const reads = chunk.map((p) => readCurrent(p));
+      // Settled per chunk; a failed read is rethrown where the plan needs it.
+      await Promise.allSettled(reads);
+      chunk.forEach((p, n) => found.set(p, reads[n]!));
+    }
+    const readPlanned = (p: string): Promise<VaultFile | null> => found.get(p) ?? readCurrent(p);
+    for (const [index, op] of ops.entries()) {
+      const fail = (err: unknown): never => {
+        throw new VaultBatchOpError(index, op.op, err);
+      };
+      // A folder, a link or a submodule where the operation names a note: this operation is refused.
+      const read = (p: string) =>
+        readPlanned(p).catch((err: unknown) =>
+          err instanceof VaultPathKindError ? fail(err) : Promise.reject(err)
+        );
+      if (op.op === "write") {
+        const current = await read(op.path);
+        const seenBefore = await seenVersion(kv, writer, op.path);
+        const item: Planned = { index, op, change: null, seenBefore, before: current };
+        if (op.expectedVersion) {
+          // Case 1: the version the caller names.
+          if (current?.sha === op.expectedVersion) {
+            item.change = {
+              op: "write",
+              path: op.path,
+              content: op.content,
+              expectedVersion: op.expectedVersion,
+            };
+          } else if (
+            replay &&
+            current &&
+            bodyText(current.content) === bodyText(op.content) &&
+            (await wroteLast(op.path, current.sha))
+          ) {
+            item.alreadySha = current.sha;
+          } else {
+            refused.push({
+              index,
+              op: op.op,
+              kind: "write",
+              path: op.path,
+              reason: "changed",
+              current,
+            });
+          }
+        } else if (!current) {
+          // Case 5: created, never replacing a note created meanwhile.
+          item.change = { op: "write", path: op.path, content: op.content, createOnly: true };
+        } else {
+          // Cases 2, 3, 4.
+          if (seenBefore !== current.sha) {
+            if (!op.overwrite && s.protectUnread) {
+              refused.push({
+                index,
+                op: op.op,
+                kind: "write",
+                path: op.path,
+                reason: "unread",
+                current,
+              });
+            } else {
+              item.overwrote = await overwriting(
+                "write",
+                op.path,
+                current,
+                BATCH_TOOL,
+                Boolean(op.overwrite)
+              );
+            }
+          }
+          item.change = {
+            op: "write",
+            path: op.path,
+            content: op.content,
+            expectedVersion: current.sha,
+          };
+        }
+        planned.push(item);
+      } else if (op.op === "append") {
+        // WRT-03: an append never needs a read; it is applied at the version found.
+        const current = await read(op.path);
+        const seenBefore = await seenVersion(kv, writer, op.path);
+        const item: Planned = { index, op, change: null, seenBefore, before: current };
+        const sep = op.separator ?? APPEND_SEPARATOR;
+        if (!current) {
+          if (!op.createIfMissing) fail(new VaultNotFoundError(op.path));
+          item.change = {
+            op: "write",
+            path: op.path,
+            content: appendedNote(null, op.content, sep),
+            createOnly: true,
+          };
+        } else if (
+          replay &&
+          current.content.trimEnd().endsWith(op.content.trimEnd()) &&
+          (await wroteLast(op.path, current.sha))
+        ) {
+          item.alreadySha = current.sha;
+        } else {
+          item.change = {
+            op: "write",
+            path: op.path,
+            content: appendedNote(current.content, op.content, sep),
+            expectedVersion: current.sha,
+          };
+        }
+        planned.push(item);
+      } else if (op.op === "move") {
+        const source = await read(op.from);
+        const seenBefore = await seenVersion(kv, writer, op.from);
+        const item: Planned = { index, op, change: null, seenBefore, before: source };
+        if (!source) {
+          const dest = replay ? await read(op.to) : null;
+          if (dest && (await wroteLast(op.to, dest.sha))) item.alreadySha = dest.sha;
+          else fail(new VaultNotFoundError(op.from));
+          planned.push(item);
+          continue;
+        }
+        let expectedDest: string | undefined;
+        const dest = await read(op.to);
+        if (dest) {
+          if (!op.overwrite) fail(destinationExistsError(op.to));
+          const seen = await seenVersion(kv, writer, op.to);
+          if (seen !== dest.sha) {
+            if (s.protectUnread) {
+              refused.push({
+                index,
+                op: op.op,
+                kind: "move",
+                path: op.to,
+                reason: "unread_destination",
+                current: dest,
+              });
+            } else {
+              item.overwrote = await overwriting("move", op.to, dest, BATCH_TOOL, false);
+            }
+          }
+          // Each storage replaces exactly the version checked here.
+          expectedDest = dest.sha;
+        }
+        item.change = {
+          op: "move",
+          from: op.from,
+          to: op.to,
+          expectedVersion: source.sha,
+          ...(op.overwrite ? { overwrite: true } : {}),
+          ...(expectedDest !== undefined ? { expectedDestVersion: expectedDest } : {}),
+        };
+        planned.push(item);
+      } else {
+        const current = await read(op.path);
+        const item: Planned = { index, op, change: null, seenBefore: null, before: current };
+        if (!current) {
+          // Replay: deleting a note already gone does nothing.
+          if (!replay) fail(new VaultNotFoundError(op.path));
+          planned.push(item);
+          continue;
+        }
+        if (op.expectedVersion) {
+          if (current.sha !== op.expectedVersion) {
+            refused.push({
+              index,
+              op: op.op,
+              kind: "delete",
+              path: op.path,
+              reason: "changed",
+              current,
+            });
+          }
+        } else if ((await seenVersion(kv, writer, op.path)) !== current.sha) {
+          if (!op.overwrite && s.protectUnread) {
+            refused.push({
+              index,
+              op: op.op,
+              kind: "delete",
+              path: op.path,
+              reason: "unread",
+              current,
+            });
+          } else {
+            item.overwrote = await overwriting(
+              "delete",
+              op.path,
+              current,
+              BATCH_TOOL,
+              Boolean(op.overwrite)
+            );
+          }
+        }
+        item.change = { op: "delete", path: op.path, expectedVersion: current.sha };
+        planned.push(item);
+      }
+    }
+    if (refused.length) throw await batchRefusal(refused);
+    return planned;
+  }
+
+  /** The refusals of a batch: whole contents up to 100 KB in all, the rest to read. */
+  async function batchRefusal(refused: Refused[]): Promise<VaultBatchWriteConflictError> {
+    let shown = 0;
+    const conflicts: VaultBatchWriteConflictError["conflicts"] = [];
+    for (const r of refused) {
+      const size = r.current ? Buffer.byteLength(r.current.content, "utf8") : 0;
+      const show =
+        shown + Math.min(size, CONFLICT_CONTENT_MAX_BYTES) <= BATCH_CONFLICT_CONTENT_MAX_BYTES;
+      if (show) shown += Math.min(size, CONFLICT_CONTENT_MAX_BYTES);
+      conflicts.push({
+        index: r.index,
+        op: r.op,
+        error: await refusal(r.kind, r.path, r.reason, r.current, show),
+      });
+    }
+    return new VaultBatchWriteConflictError(conflicts);
+  }
+
+  async function batch(
+    ops: VaultBatchOp[],
+    opts: BatchOptions = {},
+    perform: (ops: VaultBatchOp[], opts: BatchOptions) => Promise<VaultBatchOutcome>,
+    mode: { atomic: boolean }
+  ): Promise<VaultBatchOutcome> {
+    const s = await settings();
+    const id = await identity(
+      s,
+      BATCH_TOOL,
+      batchCommitTarget(ops),
+      opts.message,
+      opts.ownerMessage
+    );
+    const base: BatchOptions = {
+      ...(id.message !== undefined ? { message: id.message } : {}),
+      ...(id.author ? { author: id.author } : {}),
+    };
+    const kv = kvOf();
+    const appended = new Set(ops.filter((o) => o.op === "append").map((o) => batchOpTarget(o)));
+    // Drive: a replay only when this very batch stopped partway before (marker, 1 hour);
+    // otherwise a missing note is not_found and an append always applies.
+    const retryKey = mode.atomic ? null : batchRetryKey(writer, ops);
+    const replay = retryKey !== null && (await kv.get(retryKey).catch(() => null)) !== null;
+    let planned: Planned[];
+    let outcome: VaultBatchOutcome;
+    for (let attempt = 0; ; attempt++) {
+      planned = await planBatch(ops, s, replay);
+      const sent = planned.flatMap((p) => (p.change ? [p.change] : []));
+      if (sent.length === 0) {
+        outcome = { atomic: mode.atomic, results: [] };
+        break;
+      }
+      try {
+        outcome = await perform(sent, base);
+        break;
+      } catch (err) {
+        // The storage refused one operation's path (GitHub: a folder there): name it in the batch.
+        if (err instanceof VaultPathKindError && err.index !== null) {
+          const p = planned.filter((x) => x.change)[err.index];
+          if (p) throw new VaultBatchOpError(p.index, p.op.op, err);
+        }
+        if (!(err instanceof VaultBatchConflictError)) throw err;
+        // WRT-03: appends lost a race — plan again on the notes as they are now.
+        if (attempt < BATCH_APPEND_BACKOFF_MS.length && err.paths.every((p) => appended.has(p))) {
+          const wait = BATCH_APPEND_BACKOFF_MS[attempt]!;
+          await batchSleep(wait + Math.floor(Math.random() * wait));
+          continue;
+        }
+        // Another note changed between the checks and the write: refused with its content.
+        const refused: Refused[] = [];
+        for (const p of planned) {
+          const paths = batchOpPaths(p.op);
+          const hit = paths.find((x) => err.paths.includes(x));
+          if (hit === undefined) continue;
+          refused.push({
+            index: p.index,
+            op: p.op.op,
+            kind: p.op.op === "delete" ? "delete" : p.op.op === "move" ? "move" : "write",
+            path: hit,
+            reason: p.op.op === "move" && hit === p.op.to ? "unread_destination" : "changed",
+            current: await readCurrent(hit).catch(() => null),
+          });
+        }
+        if (refused.length === 0) throw err;
+        throw await batchRefusal(refused);
+      }
+    }
+
+    // Bookkeeping, per operation applied (best effort, never fails the batch).
+    const results: VaultBatchOpResult[] = [];
+    let k = 0;
+    for (const p of planned) {
+      const op = p.op;
+      const target = batchOpTarget(op);
+      if (!p.change) {
+        results.push({
+          op: op.op,
+          path: target,
+          ...(op.op === "move" ? { from: op.from } : {}),
+          status: "applied",
+          already: true,
+          ...(p.alreadySha ? { sha: p.alreadySha } : {}),
+        });
+        continue;
+      }
+      const r = outcome.results[k++] ?? {
+        op: op.op,
+        path: target,
+        status: "not_attempted" as const,
+      };
+      const out: VaultBatchOpResult = { ...r, op: op.op };
+      if (r.status === "applied") {
+        if (op.op === "write" || op.op === "append") {
+          const seen =
+            op.op === "write" ||
+            !p.before ||
+            (p.seenBefore !== null && p.seenBefore === p.before.sha);
+          if (r.sha) await afterWrite(target, r.sha, seen);
+        } else if (op.op === "move") {
+          await quietly(async () => {
+            const knew = p.before !== null && p.seenBefore === p.before.sha;
+            const sha = r.sha ?? p.before?.sha;
+            if (sha) await recordLastWriter(kv, writer, op.to, sha);
+            if (knew && sha) await rememberRead(kv, writer, op.to, sha);
+            else await kv.delete(seenKey(writer, op.to));
+            await kv.delete(seenKey(writer, op.from));
+            await kv.delete(lastWriterKey(op.from));
+          });
+        } else {
+          await quietly(async () => {
+            await kv.delete(seenKey(writer, op.path));
+            await kv.delete(lastWriterKey(op.path));
+          });
+        }
+        await p.overwrote?.commit();
+        if (p.overwrote) out.overwrote = p.overwrote.info;
+        // Activity: one event per operation (content-free: the paths).
+        recordAuditEvent({
+          deviceId: writer.id,
+          kind: "tool_call",
+          tool: BATCH_TOOL,
+          effect: op.op === "delete" ? "open" : "memory",
+          outcome: "batch_op",
+          target: op.op === "move" ? `${op.from} → ${op.to}` : op.path,
+          reason: op.op,
+        });
+      }
+      results.push(out);
+    }
+    if (retryKey !== null && results.some((r) => r.status !== "applied")) {
+      await quietly(() => kv.set(retryKey, "1", BATCH_RETRY_TTL_SECONDS));
+    } else if (retryKey !== null && replay) {
+      await quietly(() => kv.delete(retryKey));
+    }
+    return { ...outcome, atomic: mode.atomic, results };
+  }
 }
 
 /**

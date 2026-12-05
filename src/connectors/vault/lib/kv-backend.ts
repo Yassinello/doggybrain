@@ -66,15 +66,19 @@ import {
 import {
   computeStats,
   destinationExistsError,
+  VaultBatchConflictError,
+  VaultBatchRollbackError,
   type DatedVaultBackend,
   type MoveOptions,
   type SearchResult,
+  type VaultBatchOpResult,
   type TreeFile,
   type VaultFile,
   type VaultListEntry,
   type WriteOptions,
 } from "./backend";
 import { previousKey } from "./write-memory-keys";
+import { checkBatchShape, resolveAppends } from "./batch";
 
 export const NOTE_PREFIX = "vault:note:";
 /** Lot A (review): what a compare-and-set delete leaves for an instant (read as no note). */
@@ -273,6 +277,40 @@ function sortedEntries(index: VaultIndex, folder: string): Array<[string, IndexE
  * the same millisecond still have a defined order for vault_recent.
  */
 let lastMtimeMs = 0;
+/**
+ * Lot B (security review): put back one key a failed batch changed, only
+ * while it still holds what the batch left there (`written`; null: the
+ * batch removed it). False: another writer changed it since — kept.
+ */
+async function restoreKey(
+  kv: KVStore,
+  u: { key: string; raw: string | null; written: string | null }
+): Promise<boolean> {
+  if (u.written === null) {
+    // Removed by the batch: back only if no note was put there since.
+    if (u.raw === null) return true;
+    if (kv.setIfNotExists) {
+      if ((await kv.setIfNotExists(u.key, u.raw)).ok) return true;
+      // A removal stopped at its tombstone.
+      return kv.compareAndSet ? kv.compareAndSet(u.key, TOMBSTONE, u.raw) : false;
+    }
+    const now = await kv.get(u.key);
+    if (now !== null && now !== TOMBSTONE) return false;
+    await kv.set(u.key, u.raw);
+    return true;
+  }
+  if (kv.compareAndSet) {
+    if (u.raw !== null) return kv.compareAndSet(u.key, u.written, u.raw);
+    if (!(await kv.compareAndSet(u.key, u.written, TOMBSTONE))) return false;
+    await kv.delete(u.key);
+    return true;
+  }
+  if ((await kv.get(u.key)) !== u.written) return false;
+  if (u.raw === null) await kv.delete(u.key);
+  else await kv.set(u.key, u.raw);
+  return true;
+}
+
 function nextMtime(): string {
   lastMtimeMs = Math.max(Date.now(), lastMtimeMs + 1);
   return new Date(lastMtimeMs).toISOString();
@@ -716,6 +754,198 @@ export function createKvVaultBackend(getKv: () => KVStore = getContextKVStore): 
           );
         }
         return deleteError === undefined ? { from, to } : { from, to, deleteError };
+      });
+    },
+
+    /**
+     * Vault spec §5.2 — all or nothing, as far as a KV store allows: under
+     * the backend's lock, every version is checked first; the operations
+     * are then applied in order, each note's previous value kept for the
+     * call; at the first error the ones already applied are put back, and
+     * the index is saved once at the end.
+     */
+    async batch(ops, opts) {
+      checkBatchShape(ops);
+      const kv = getKv();
+      const message = cleanMessage(opts?.message || opts?.ownerMessage);
+      return withLock(async () => {
+        const items = await resolveAppends((p) => backend.read(p), ops);
+        const keys = [
+          ...new Set(items.flatMap((it) => (it.op === "move" ? [it.from, it.to] : [it.path]))),
+        ];
+        for (const p of keys) validateKvWritePath(p);
+        const raws = new Map<string, string | null>();
+        const values = await getMany(kv, keys.map(noteKey));
+        keys.forEach((p, i) => raws.set(p, values[i] ?? null));
+        const stored = (p: string) => parseNote(raws.get(p) ?? null);
+        const version = (p: string) => {
+          const n = stored(p);
+          return n ? blobSha(n.content) : null;
+        };
+
+        // 1. Check everything before anything is written.
+        const conflicts: string[] = [];
+        let created = 0;
+        let removed = 0;
+        for (const it of items) {
+          if (it.op === "write") {
+            checkNoteSize(it.path, Buffer.byteLength(it.content, "utf8"));
+            const v = version(it.path);
+            if (it.createOnly && v !== null) conflicts.push(it.path);
+            else if (it.expectedVersion !== undefined && v !== it.expectedVersion) {
+              conflicts.push(it.path);
+            }
+            if (v === null) created++;
+          } else if (it.op === "delete") {
+            const v = version(it.path);
+            if (v === null) throw new VaultNotFoundError(it.path);
+            if (it.expectedVersion !== undefined && v !== it.expectedVersion) {
+              conflicts.push(it.path);
+            }
+            removed++;
+          } else {
+            const v = version(it.from);
+            if (v === null) throw new VaultNotFoundError(it.from);
+            if (it.expectedVersion !== undefined && v !== it.expectedVersion) {
+              conflicts.push(it.from);
+            }
+            const d = version(it.to);
+            if (d !== null && !it.overwrite) throw destinationExistsError(it.to);
+            if (it.expectedDestVersion !== undefined && d !== it.expectedDestVersion) {
+              conflicts.push(it.to);
+            }
+            if (d !== null) removed++;
+          }
+        }
+        if (conflicts.length) throw new VaultBatchConflictError(conflicts);
+        let index = await loadIndexLocked(kv);
+        // Drift: a stored note the index does not know → the index lost updates.
+        if (keys.some((p) => raws.get(p) !== null && !index.notes[p])) index = await rebuild(kv);
+        if (Object.keys(index.notes).length + created - removed > KV_VAULT_LIMITS.maxNotes) {
+          throw noteLimitError();
+        }
+
+        // 2. Apply, keeping what each key held.
+        // What each key held before (`raw`) and what the batch left there (`written`, null: removed).
+        const undo: Array<{
+          path: string;
+          key: string;
+          raw: string | null;
+          written: string | null;
+        }> = [];
+        const entries = new Map<string, IndexEntry | null>();
+        const results: VaultBatchOpResult[] = [];
+        const put = async (path: string, note: StoredNote, expectedRaw: string | null) => {
+          const before = raws.get(path) ?? null;
+          const written = JSON.stringify(note);
+          try {
+            await storeNote(kv, path, written, {
+              createOnly: before === null && Boolean(kv.setIfNotExists),
+              expected: expectedRaw,
+            });
+          } catch (err) {
+            // Another instance changed the note since it was checked.
+            if (err instanceof VaultConflictError) throw new VaultBatchConflictError([path]);
+            throw err;
+          }
+          undo.push({ path, key: noteKey(path), raw: before, written });
+          entries.set(path, entryFor(path, note));
+        };
+        const remove = async (path: string, compare: boolean) => {
+          const before = raws.get(path)!;
+          if (compare && kv.compareAndSet) {
+            // Lot A (review): across instances, remove exactly the version checked.
+            if (!(await kv.compareAndSet(noteKey(path), before, TOMBSTONE))) {
+              throw new VaultBatchConflictError([path]);
+            }
+          }
+          undo.push({ path, key: noteKey(path), raw: before, written: null });
+          await kv.delete(noteKey(path));
+          entries.set(path, null);
+        };
+        try {
+          for (const [i, it] of items.entries()) {
+            const op = ops[i]!;
+            if (it.op === "write") {
+              const note: StoredNote = {
+                content: it.content,
+                mtime: nextMtime(),
+                size: Buffer.byteLength(it.content, "utf8"),
+                message,
+              };
+              const before = raws.get(it.path) ?? null;
+              // Compare-and-set on the value checked whenever the note exists.
+              await put(it.path, note, before);
+              results.push({
+                op: op.op,
+                path: it.path,
+                status: "applied",
+                sha: blobSha(it.content),
+                created: before === null,
+              });
+            } else if (it.op === "delete") {
+              await remove(it.path, true);
+              results.push({ op: "delete", path: it.path, status: "applied" });
+            } else {
+              const source = stored(it.from)!;
+              const moved: StoredNote = {
+                content: source.content,
+                mtime: nextMtime(),
+                size: source.size,
+                message,
+              };
+              await put(it.to, moved, raws.get(it.to) ?? null);
+              await remove(it.from, true);
+              results.push({
+                op: "move",
+                path: it.to,
+                from: it.from,
+                status: "applied",
+                sha: blobSha(source.content),
+              });
+            }
+          }
+        } catch (err) {
+          // Put back what was applied, newest first — only where the key still
+          // holds what the batch left (compare-and-set): a change another
+          // writer made since is kept, and named in the error.
+          const notRestored: string[] = [];
+          for (const u of undo.reverse()) {
+            let restored = false;
+            try {
+              restored = await restoreKey(kv, u);
+            } catch {
+              // silent-swallow-ok: reported below as not restored; the index heals from the note keys.
+            }
+            if (!restored) notRestored.push(u.path);
+          }
+          if (notRestored.length) throw new VaultBatchRollbackError(notRestored.reverse(), err);
+          throw err;
+        }
+        // A deleted note keeps no earlier version (lot A, vault:prev).
+        for (const it of items) {
+          if (it.op === "delete") await kv.delete(previousKey(it.path)).catch(() => undefined);
+        }
+        // 3. The index, once. The notes are written: an index that cannot be
+        // saved now is rebuilt from them (they are the truth), never undone.
+        let saved: VaultIndex;
+        try {
+          saved = await commitIndex(
+            kv,
+            (idx) => {
+              for (const [p, e] of entries) {
+                if (e === null) delete idx.notes[p];
+                else idx.notes[p] = e;
+              }
+            },
+            index
+          );
+        } catch {
+          // silent-swallow-ok: the index is derived from the note keys.
+          saved = await rebuild(kv).catch(() => index);
+        }
+        const warning = sizeWarning(saved);
+        return { atomic: true, results, ...(warning ? { warning } : {}) };
       });
     },
 

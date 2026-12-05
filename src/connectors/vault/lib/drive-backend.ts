@@ -16,6 +16,8 @@
  * - Delete moves the file to the Drive trash (restorable for 30 days).
  * - Move is a rename and/or a change of parent folder: the file keeps its
  *   id, history and version.
+ * - Batch (vault spec lot B): not atomic — the operations one by one,
+ *   stopping at the first error, with a status per operation.
  * - Listing: one Drive query per folder; the whole tree is kept in memory
  *   for a few seconds per instance (writes update it), so a search sync, a
  *   reindex or a copy does not walk the folders twice.
@@ -56,6 +58,7 @@ import {
   validateVaultWritePath,
 } from "./paths";
 import { queryTerms, scoreNote, searchable } from "./search-rank";
+import { checkBatchShape, sequentialBatch } from "./batch";
 import {
   createDriveClient,
   DRIVE_API,
@@ -530,6 +533,16 @@ export function createDriveVaultBackend(deps: DriveVaultDeps): DriveVaultBackend
         remember(to, meta);
         return { from, to };
       });
+    },
+
+    /**
+     * Vault spec §5.2: Google Drive has no multi-file transaction — the
+     * operations run one by one, in order, stopping at the first error
+     * (`atomic: false`, a status per operation).
+     */
+    async batch(ops, opts) {
+      checkBatchShape(ops);
+      return sequentialBatch(backend, ops, opts);
     },
 
     async list(folder) {

@@ -22,6 +22,7 @@ Moving the notes from one storage to another is a copy started from the same scr
 
 ### Safe writes (every storage)
 - **Protect unread notes** (Memory → Storage → Writes, on by default): an AI client that rewrites, deletes or replaces a note it has not read at its current version is refused, and the answer gives it the note's current content — which then counts as read, so the same call made again goes through. \`vault_append\` never needs a read: it retries by itself when another client changed the note. \`overwrite: true\` replaces a note anyway (recorded in the client's activity).
+- **Several notes at once** (\`vault_batch_write\`): up to 50 writes, appends, moves and deletes in one call — **one commit** on GitHub, all or nothing on the Doggybrain storage; on Google Drive they run in order and stop at the first error (each operation says whether it was applied). Each operation follows the rules of its own tool, and a client whose profile needs your approval for one of them asks it once for the whole batch. \`vault_move\` is one commit on GitHub too.
 - **Commit author** (GitHub): each commit names the AI client that wrote it — author "_Claude_ via Doggybrain", message "_Claude_: vault_write Projects/plan.md", trailers \`Doggybrain-Client\` and \`Doggybrain-Tool\`; the committer stays the token's owner. Switch to **The token owner** to keep client names out of the history (recommended for a **public** repository: the screen warns about it).
 
 ### Move a GitHub vault into Doggybrain storage

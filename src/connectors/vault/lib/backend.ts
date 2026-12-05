@@ -1,5 +1,5 @@
 /**
- * VLT-01 (Kebab House phase 2): the storage interface behind the 13 vault
+ * VLT-01 (Kebab House phase 2): the storage interface behind the 14 vault
  * tools, the `vault://` resources and `my_context` in vault mode.
  *
  * Three implementations:
@@ -25,7 +25,8 @@
  *     absent (GitHub) the tools scan the tree exactly as before.
  */
 import { createHash } from "node:crypto";
-import { VaultNotFoundError } from "@/core/connector-errors";
+import { VaultConflictError, VaultNotFoundError } from "@/core/connector-errors";
+import { ErrorCode, McpToolError } from "@/core/errors";
 import type { Provenance } from "./provenance";
 
 export type VaultBackendKind = "github" | "kv" | "drive";
@@ -185,6 +186,155 @@ export interface MoveResult {
   overwrote?: OverwroteInfo;
 }
 
+// ── Lot B: several changes at once (vault spec §5) ─────────────────────
+
+/**
+ * Vault spec BAT-01: one operation of a batch. A storage reads:
+ *   - `write`: `expectedVersion` → the note must still have it; `createOnly`
+ *     → it must not exist; neither → written whatever it holds;
+ *   - `append`: the note's text + `separator` + `content` (created when
+ *     absent only with `createIfMissing`), at the version read;
+ *   - `move`: the source (at `expectedVersion` when given) to a free
+ *     destination, or one replaced with `overwrite` (at
+ *     `expectedDestVersion` when given);
+ *   - `delete`: at `expectedVersion` when given.
+ * `overwrite` on a write or a delete is read by the scoped wrapper only
+ * (the escape of the unread-note refusal, lot A).
+ */
+export type VaultBatchOp =
+  | {
+      op: "write";
+      path: string;
+      content: string;
+      expectedVersion?: string | undefined;
+      createOnly?: boolean | undefined;
+      overwrite?: boolean | undefined;
+    }
+  | {
+      op: "append";
+      path: string;
+      content: string;
+      separator?: string | undefined;
+      createIfMissing?: boolean | undefined;
+    }
+  | {
+      op: "move";
+      from: string;
+      to: string;
+      overwrite?: boolean | undefined;
+      expectedVersion?: string | undefined;
+      expectedDestVersion?: string | undefined;
+    }
+  | {
+      op: "delete";
+      path: string;
+      expectedVersion?: string | undefined;
+      overwrite?: boolean | undefined;
+    };
+
+export interface BatchOptions {
+  /** The commit message (GitHub, one commit for the batch) or change note (KV). */
+  message?: string | undefined;
+  /** WRT-05: the message when commits are authored by the token owner. */
+  ownerMessage?: string | undefined;
+  /** WRT-04: commit author (GitHub). */
+  author?: CommitAuthor | undefined;
+}
+
+export type BatchOpStatus = "applied" | "failed" | "not_attempted";
+
+export interface VaultBatchOpResult {
+  op: VaultBatchOp["op"];
+  /** The note written, appended to or deleted; the destination of a move. */
+  path: string;
+  /** A move's source. */
+  from?: string;
+  status: BatchOpStatus;
+  /** The note's version after the operation (not for a delete). */
+  sha?: string;
+  /** A write or an append created the note. */
+  created?: boolean;
+  /** Google Drive, a batch replayed: this operation was found already applied. */
+  already?: boolean;
+  error?: string;
+  /** WRT-01: what the operation replaced without the caller having read it. */
+  overwrote?: OverwroteInfo;
+}
+
+export interface VaultBatchOutcome {
+  /** All or nothing (GitHub: one commit; KV: undone on error). False on Google Drive. */
+  atomic: boolean;
+  /** GitHub: the one commit of the batch. */
+  commit?: string;
+  /** One per operation, in the order given. */
+  results: VaultBatchOpResult[];
+  /** KV only: soft-limit warning. */
+  warning?: string;
+}
+
+/**
+ * An atomic batch was refused because notes changed (version expected not
+ * found, or changed on GitHub while the commit was built): nothing was
+ * written. `paths` are vault paths.
+ */
+export class VaultBatchConflictError extends VaultConflictError {
+  constructor(readonly paths: string[]) {
+    super(paths.slice(0, 5).join(", ") + (paths.length > 5 ? "…" : ""));
+    this.name = "VaultBatchConflictError";
+  }
+}
+
+/**
+ * Lot B (security review): a path that is not a plain note — a folder, a
+ * path under a note, a symbolic link or a submodule. Refused before
+ * anything is written: writing there would replace a whole folder with one
+ * file, or retarget a link. `index`: the batch operation, when there is one.
+ */
+export class VaultPathKindError extends McpToolError {
+  constructor(
+    readonly path: string,
+    readonly reason: "folder" | "under_note" | "not_a_note",
+    readonly index: number | null = null
+  ) {
+    const what = {
+      folder: `"${path}" is a folder, not a note`,
+      under_note: `"${path}" is under a note (a note cannot hold other notes)`,
+      not_a_note: `"${path}" is not a plain note (a symbolic link or a submodule)`,
+    }[reason];
+    super({
+      code: ErrorCode.INVALID_INPUT,
+      toolName: "vault",
+      message: `Nothing was written: ${what}.`,
+      userMessage: `Nothing was written: ${what}.`,
+      retryable: false,
+      recovery: {
+        folder: "Name a note inside the folder (e.g. a path ending in .md), not the folder itself.",
+        under_note: "Choose a path whose folders are not notes.",
+        not_a_note: "Leave this file alone: change it outside the vault tools if needed.",
+      }[reason],
+    });
+    this.name = "VaultPathKindError";
+  }
+}
+
+/**
+ * Lot B (KV, security review): a batch failed and some of the operations
+ * already applied could not be put back — another writer changed those
+ * notes after the batch wrote them, and their change is kept. `cause`: the
+ * error that stopped the batch.
+ */
+export class VaultBatchRollbackError extends Error {
+  constructor(
+    readonly notRestored: string[],
+    override readonly cause: unknown
+  ) {
+    super(
+      `The batch failed and ${notRestored.length} note(s) it had already changed were changed again by someone else, so they were left as they are: ${notRestored.join(", ")}.`
+    );
+    this.name = "VaultBatchRollbackError";
+  }
+}
+
 export interface VaultStats {
   totalNotes: number;
   totalSize: number;
@@ -216,6 +366,13 @@ export interface VaultBackend {
   linkCandidates?(path: string): Promise<string[]>;
   /** Paths of notes under `folder` that declare `resurface`. Absent → scan the tree. */
   dueCandidates?(folder?: string): Promise<string[]>;
+  /**
+   * Vault spec BAT-01: apply `ops` together — atomically on GitHub (one
+   * commit) and KV (undone on error); in order on Google Drive, stopping at
+   * the first error (`atomic: false`). Absent → applied one by one
+   * (`sequentialBatch`). An atomic storage throws when nothing was written.
+   */
+  batch?(ops: VaultBatchOp[], opts?: BatchOptions): Promise<VaultBatchOutcome>;
 }
 
 /**

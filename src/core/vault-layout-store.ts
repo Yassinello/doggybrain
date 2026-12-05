@@ -256,7 +256,11 @@ export function movingMappingOf(path: string, r: ReorganizingState): LayoutMappi
     if (m.kind === "file") {
       const bare = (s: string) => s.replace(/\.md$/, "");
       if (bare(p) === bare(from) || bare(p) === bare(to)) return m;
-    } else if (p.startsWith(from) || p.startsWith(to)) return m;
+    } else {
+      // A folder, and the folder's own path ("Old", no slash): a note there takes its place.
+      const bare = (s: string) => s.replace(/\/+$/, "");
+      if (p.startsWith(from) || p.startsWith(to) || p === bare(from) || p === bare(to)) return m;
+    }
   }
   return null;
 }

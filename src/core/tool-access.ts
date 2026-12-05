@@ -131,6 +131,9 @@ export const VAULT_ZONED_WRITE_TOOLS: ReadonlySet<string> = new Set([
   "vault_append",
   "vault_move",
   "save_article",
+  // Vault spec lot B: each operation is also gated as its single-note tool
+  // (`decideComposedAccess`) — a delete stays refused to `assist`.
+  "vault_batch_write",
 ]);
 
 /** Why a tool was refused. */
@@ -391,6 +394,60 @@ export function decideToolAccess(
     }
   }
   return decideByMode(tool, ctx, connectorId);
+}
+
+/** A decision on a composed call: `unit` names the single tool that decided a refusal. */
+export type ComposedAccessDecision = ToolAccessDecision & { unit?: string };
+
+/**
+ * Vault spec lot B (§5.1) — a call made of operations of single tools
+ * (`vault_batch_write`): the strictest of the tool's own decision and the
+ * decision of every single tool the call uses (`units`). One unit refused
+ * ⇒ the call is refused (`unit` says which); one unit under approval ⇒ the
+ * call is under approval. A batch can never do what one of its single
+ * tools may not.
+ */
+export function decideComposedAccess(
+  tool: AccessGatedTool,
+  ctx: ToolGateContext,
+  connectorId: string | undefined,
+  units: readonly AccessGatedTool[]
+): ComposedAccessDecision {
+  const own = decideToolAccess(tool, ctx, connectorId);
+  if (!own.allowed || units.length === 0) return own;
+  let approval = own.approval;
+  for (const unit of units) {
+    const d = decideToolAccess(unit, ctx, connectorId);
+    if (!d.allowed) return { ...d, ...(unit.name !== undefined ? { unit: unit.name } : {}) };
+    if (d.approval) approval = true;
+  }
+  return { allowed: true, approval };
+}
+
+/**
+ * The single tools a composed call uses, from its connector's tools; a
+ * name not found there is gated as an owner tool (fail closed).
+ */
+export function composedUnits(
+  names: readonly string[],
+  tools: readonly (AccessGatedTool & { name: string })[]
+): Array<AccessGatedTool & { name: string }> {
+  return names.map(
+    (n) => tools.find((t) => t.name === n) ?? { name: n, destructive: true, adminOnly: true }
+  );
+}
+
+/** The refusal text of a composed call refused by one of its single tools. */
+export function composedRefusalText(
+  toolName: string,
+  decision: ComposedAccessDecision & { allowed: false },
+  access: AccessLevel,
+  profile?: string | null
+): string {
+  const text = accessRefusalText(decision.unit ?? toolName, decision.reason, access, profile);
+  return decision.unit
+    ? `${toolName} is refused: one of its operations uses ${decision.unit}. ${text}`
+    : text;
 }
 
 /**

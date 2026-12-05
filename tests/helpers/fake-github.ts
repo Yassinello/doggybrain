@@ -9,6 +9,12 @@
  */
 import { createHash } from "node:crypto";
 
+/** The folders above a path ("a/b/c.md" → "a", "a/b"). */
+function folderPathsOf(path: string): string[] {
+  const parts = path.split("/");
+  return parts.slice(0, -1).map((_, n) => parts.slice(0, n + 1).join("/"));
+}
+
 type Entry = { sha: string; mode: string };
 type Commit = {
   tree: string;
@@ -153,6 +159,13 @@ export class FakeGitHub {
     return out;
   }
 
+  /** The mode of a file at the head of the default branch (100644, 100755, 120000…). */
+  modeOf(repoName: string, path: string): string | undefined {
+    const repo = this.repo(repoName);
+    const head = this.head(repo);
+    return head ? repo.trees.get(repo.commits.get(head)!.tree)!.get(path)?.mode : undefined;
+  }
+
   commitInfo(repoName: string, sha: string): Commit | undefined {
     return this.repo(repoName).commits.get(sha);
   }
@@ -183,15 +196,25 @@ export class FakeGitHub {
    * Commit changes on top of the default branch, as a push from outside
    * would (Obsidian, the web editor): path → new content, or null to delete.
    */
-  edit(repoName: string, changes: Record<string, string | null>, message = "edit"): string {
+  edit(
+    repoName: string,
+    changes: Record<string, string | null>,
+    message = "edit",
+    modes: Record<string, string> = {}
+  ): string {
     const repo = this.repo(repoName);
     const head = this.head(repo);
     const current = head ? this.files(repoName, head) : {};
+    // The modes kept (a link stays a link), then the ones given.
+    const kept: Record<string, string> = {};
+    if (head) {
+      for (const [p, e] of repo.trees.get(repo.commits.get(head)!.tree)!) kept[p] = e.mode;
+    }
     for (const [p, c] of Object.entries(changes)) {
       if (c === null) delete current[p];
       else current[p] = c;
     }
-    const sha = this.commit(repoName, current, message, head);
+    const sha = this.commit(repoName, current, message, head, { ...kept, ...modes });
     this.setRef(repoName, `heads/${repo.meta.default_branch}`, sha);
     return sha;
   }
@@ -211,8 +234,38 @@ export class FakeGitHub {
     const entry = tree?.get(path);
     const repoName = [...this.repos.entries()].find(([, r]) => r === repo)![0];
     if (method === "GET") {
-      if (!entry) return json({ message: "Not Found" }, 404);
+      if (!entry) {
+        // Like GitHub: a folder answers with its listing (an array).
+        const prefix = `${path}/`;
+        const inside = [...(tree?.keys() ?? [])].filter((p) => p.startsWith(prefix));
+        if (inside.length === 0) return json({ message: "Not Found" }, 404);
+        const names = [...new Set(inside.map((p) => p.slice(prefix.length).split("/")[0]!))];
+        return json(names.map((name) => ({ name, path: `${prefix}${name}`, type: "file" })));
+      }
       const blob = repo.blobs.get(entry.sha)!;
+      if (entry.mode === "120000") {
+        // A link: GitHub answers the link itself (target outside the files) or the file it points to.
+        const target = blob.toString("utf8");
+        const to = tree?.get(target);
+        if (!to)
+          return json({
+            path,
+            name: path.split("/").pop(),
+            type: "symlink",
+            target,
+            sha: entry.sha,
+          });
+        const tb = repo.blobs.get(to.sha)!;
+        return json({
+          path: target,
+          name: target.split("/").pop(),
+          sha: to.sha,
+          size: tb.length,
+          type: "file",
+          encoding: "base64",
+          content: tb.toString("base64"),
+        });
+      }
       if (accept === "application/vnd.github.raw") {
         return new Response(new Uint8Array(blob), {
           status: 200,
@@ -424,13 +477,22 @@ export class FakeGitHub {
       return json({
         sha: treeSha,
         truncated: false,
-        tree: [...tree].map(([path, e]) => ({
-          path,
-          type: "blob",
-          sha: e.sha,
-          mode: e.mode,
-          size: repo.blobs.get(e.sha)!.length,
-        })),
+        // Like GitHub: the folders too (type "tree"), a submodule as "commit".
+        tree: [
+          ...[...new Set([...tree.keys()].flatMap((p) => folderPathsOf(p)))].map((path) => ({
+            path,
+            type: "tree",
+            sha: `tree-${path}`,
+            mode: "040000",
+          })),
+          ...[...tree].map(([path, e]) => ({
+            path,
+            type: e.mode === "160000" ? "commit" : "blob",
+            sha: e.sha,
+            mode: e.mode,
+            size: repo.blobs.get(e.sha)!.length,
+          })),
+        ],
       });
     }
     if (method === "GET" && (mm = rest.match(/^\/git\/blobs\/(\w+)$/))) {
@@ -453,12 +515,29 @@ export class FakeGitHub {
       const base = body!.base_tree ? repo.trees.get(String(body!.base_tree)) : new Map();
       if (!base) return json({ message: "base_tree not found" }, 422);
       const next = new Map(base);
-      for (const e of body!.tree as Array<{ path: string; mode: string; sha: string | null }>) {
-        if (e.sha === null) {
+      // Like GitHub: a blob put at a folder's path replaces the whole folder.
+      const replaceFolder = (path: string) => {
+        for (const p of [...next.keys()]) if (p.startsWith(`${path}/`)) next.delete(p);
+      };
+      for (const e of body!.tree as Array<{
+        path: string;
+        mode: string;
+        sha?: string | null;
+        content?: string;
+      }>) {
+        if (typeof e.content === "string") {
+          // Like GitHub: a text entry creates its blob (UTF-8).
+          const buf = Buffer.from(e.content, "utf8");
+          const sha = blobSha(buf);
+          repo.blobs.set(sha, buf);
+          replaceFolder(e.path);
+          next.set(e.path, { sha, mode: e.mode });
+        } else if (e.sha === null) {
           if (!next.has(e.path)) return json({ message: `path ${e.path} not in tree` }, 422);
           next.delete(e.path);
-        } else {
+        } else if (typeof e.sha === "string") {
           if (!repo.blobs.has(e.sha)) return json({ message: `blob ${e.sha} missing` }, 422);
+          replaceFolder(e.path);
           next.set(e.path, { sha: e.sha, mode: e.mode });
         }
       }
@@ -468,7 +547,18 @@ export class FakeGitHub {
       const tree = String(body!.tree);
       if (!repo.trees.has(tree)) return json({ message: "tree missing" }, 422);
       const parents = body!.parents as string[];
-      const c: Commit = { tree, parents, message: String(body!.message) };
+      this.clock += 1000;
+      const c: Commit = {
+        tree,
+        parents,
+        message: String(body!.message),
+        date: new Date(this.clock).toISOString(),
+      };
+      // WRT-04 / lot B: the author a Git Data commit names.
+      const a = body!.author as { name?: unknown; email?: unknown } | undefined;
+      if (a && typeof a.name === "string" && typeof a.email === "string") {
+        c.author = { name: a.name, email: a.email };
+      }
       const sha = objSha("commit", { ...c, n: repo.commits.size });
       repo.commits.set(sha, c);
       return json({ sha, html_url: `https://github.com/${repoName}/commit/${sha}` }, 201);

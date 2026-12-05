@@ -162,7 +162,7 @@ async function run() {
     const vault = reg.find((p) => p.manifest.id === "vault");
     assert(vault!.enabled === true, "vault pack enabled without GITHUB_PAT/GITHUB_REPO");
     assert(vault!.reason === "active", "reason is 'active'");
-    assert(vault!.manifest.tools.length === 13, "vault exposes its 13 tools");
+    assert(vault!.manifest.tools.length === 14, "vault exposes its 14 tools");
   }
 
   console.log("\nTest 9: MYMCP_DISABLE_VAULT still force-disables the vault");

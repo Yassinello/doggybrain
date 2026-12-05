@@ -41,13 +41,13 @@ import { gateTransportCall, readEnvelope } from "./approval-gate";
 import { assistCallRefusal } from "./assist-guards";
 import type { CallerMeta } from "./token-scope";
 import {
-  accessRefusalText,
   assistClassOf,
-  decideToolAccess,
+  composedRefusalText,
+  decideComposedAccess,
   type AccessGatedTool,
   type ToolGateContext,
 } from "./tool-access";
-import type { ToolResult } from "./types";
+import type { ApprovalSummaryOf, ToolResult } from "./types";
 import { isFailedResult } from "./usage";
 import { toMsg } from "./error-utils";
 
@@ -61,6 +61,18 @@ export interface GatedToolCall {
   gate: ToolGateContext;
   /** Run the tool's handler with these arguments. */
   execute: (args: Record<string, unknown>) => Promise<ToolResult>;
+  /**
+   * Vault spec lot B: the single tools this call uses (a composed tool such
+   * as `vault_batch_write`) — the strictest decision applies.
+   */
+  units?: ReadonlyArray<AccessGatedTool & { name: string }>;
+  /** BAT-04: the readable text of the approval, when the tool has its own. */
+  describe?: ApprovalSummaryOf;
+  /**
+   * Lot B: the call carries the preview_id of a composed tool — it goes
+   * through the approval gate whatever its own arguments (the stored ones run).
+   */
+  forceApproval?: boolean;
   /** Audit writer, for tests. Default: src/core/audit.ts. */
   writeAudit?: typeof writeAuditEvent;
 }
@@ -108,10 +120,11 @@ export function isGatedCall(
   meta: CallerMeta | null | undefined,
   tool: AccessGatedTool,
   gate: ToolGateContext,
-  connectorId: string
+  connectorId: string,
+  units: readonly AccessGatedTool[] = []
 ): boolean {
   if (meta?.access === "assist") return true;
-  const decision = decideToolAccess(tool, gate, connectorId);
+  const decision = decideComposedAccess(tool, gate, connectorId, units);
   return decision.allowed && decision.approval;
 }
 
@@ -137,11 +150,11 @@ export async function runGatedToolCall(call: GatedToolCall): Promise<GatedToolCa
 
   try {
     // 1-2. Refusals are traced (90 days), best effort: nothing runs anyway.
-    const decision = decideToolAccess(tool, call.gate, call.connectorId);
+    const decision = decideComposedAccess(tool, call.gate, call.connectorId, call.units ?? []);
     const refusal = !decision.allowed
-      ? accessRefusalText(
+      ? composedRefusalText(
           tool.name,
-          decision.reason,
+          decision,
           call.gate.access,
           meta.profileName ?? meta.profileId
         )
@@ -156,7 +169,7 @@ export async function runGatedToolCall(call: GatedToolCall): Promise<GatedToolCa
       return { result: errorResult(refusal), executed: false };
     }
 
-    const approval = decision.allowed && decision.approval;
+    const approval = decision.allowed && (decision.approval || call.forceApproval === true);
 
     // 5. A plain read runs first, its event follows.
     if (effect === "read" && !cls.egress && !approval) {
@@ -198,6 +211,7 @@ export async function runGatedToolCall(call: GatedToolCall): Promise<GatedToolCa
           // AGT-02: an `assist` agent never gets the link (it is the one
           // relaying links); the owner decides in the Inbox.
           linkToAgent: meta.access !== "assist",
+          ...(call.describe ? { describe: call.describe } : {}),
         },
         params,
         async (stored) => {

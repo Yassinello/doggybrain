@@ -9,6 +9,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { VaultNotFoundError } from "@/core/connector-errors";
 import type { VaultBackend, VaultFile } from "@/connectors/vault/lib/backend";
+import { sequentialBatch } from "@/connectors/vault/lib/batch";
+import { VaultBatchOpError } from "@/connectors/vault/lib/concurrency";
 import {
   scopedVaultBackend,
   vaultScopeOf,
@@ -120,6 +122,10 @@ function fakeBackend(initial: Record<string, string> = {}) {
     async dueCandidates(folder) {
       calls.push(`dueCandidates:${folder ?? ""}`);
       return under(folder);
+    },
+    async batch(ops, opts) {
+      calls.push(`batch:${ops.map((o) => o.op).join(",")}`);
+      return sequentialBatch(backend, ops, opts);
     },
   };
   return { backend, notes, calls };
@@ -267,6 +273,37 @@ describe("AGT-08 — every key of VaultBackend has a zone rule", () => {
     health: {
       inZone: async (v) => expect((await v.health()).ok).toBe(true),
       outOfZone: async (v) => expect((await v.health()).backend).toBe("kv"),
+    },
+    batch: {
+      inZone: async (v) => {
+        const out = await v.batch!([
+          { op: "write", path: "Agents/cos/b1.md", content: "x" },
+          { op: "append", path: "Agents/cos/brief.md", content: "more" },
+        ]);
+        expect(out.results.map((r) => r.status)).toEqual(["applied", "applied"]);
+      },
+      outOfZone: async (v) => {
+        // One operation outside the zone refuses the whole batch, before anything is written.
+        for (const ops of [
+          [
+            { op: "write" as const, path: "Agents/cos/ok.md", content: "x" },
+            { op: "write" as const, path: "Projects/new.md", content: "x" },
+          ],
+          [{ op: "append" as const, path: "Projects/a.md", content: "x" }],
+          [{ op: "delete" as const, path: "Projects/a.md" }],
+          [{ op: "move" as const, from: "Projects/a.md", to: "Agents/cos/stolen.md" }],
+          [{ op: "move" as const, from: "Agents/cos/brief.md", to: "Projects/moved.md" }],
+          [{ op: "write" as const, path: "Memory/fact.md", content: "x" }],
+        ]) {
+          const err = await v.batch!(ops).then(
+            () => null,
+            (e: unknown) => e
+          );
+          expect(err).toBeInstanceOf(VaultBatchOpError);
+          expect((err as VaultBatchOpError).reason).toBeInstanceOf(VaultZoneError);
+        }
+        await expect(v.read("Agents/cos/ok.md")).rejects.toThrow();
+      },
     },
     linkCandidates: {
       inZone: async (v) =>

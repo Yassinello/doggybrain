@@ -367,7 +367,7 @@ src/
       manifest.ts      ← Connector definition (single source of truth)
       lib/             ← Gmail, Calendar, Contacts, Drive, Chat wrappers
       tools/           ← Individual tool handlers
-    vault/             ← Memory Vault (13 tools; KV or GitHub backend)
+    vault/             ← Memory Vault (14 tools; KV or GitHub backend)
     memory/            ← Facts in Memory/ (3 tools; uses the vault backend)
     skills/            ← Skills library (skills_list, skill_load, skill_read_file)
     browser/ slack/ notion/ apify/ unipile/ paywall/ composio/
