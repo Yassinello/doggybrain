@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.38](https://github.com/Yassinello/doggybrain/compare/v0.1.37...v0.1.38) (2026-12-05)
+
+
+### Features
+
+* **vault:** configurable folder layout and safe reorganization (lot C) ([#139](https://github.com/Yassinello/doggybrain/issues/139)) ([5afd438](https://github.com/Yassinello/doggybrain/commit/5afd438b8d7229c69c25d8d370c16bb7f3de221f))
+
 ## [0.1.37](https://github.com/Yassinello/doggybrain/compare/v0.1.36...v0.1.37) (2026-12-05)
 
 
