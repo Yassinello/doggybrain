@@ -482,9 +482,16 @@ export function writeConflictResult(
 }
 
 /** A note's text from outside the user: framed as `vault_read` would frame it. */
-export function frameNoteIfUntrusted(path: string, content: string, full = content): string {
+export function frameNoteIfUntrusted(
+  path: string,
+  content: string,
+  full = content,
+  /** Lot D: agent content by its path (agents folder, a hidden work folder). */
+  agentPath = false
+): string {
   if (!untrustedFramingEnabled()) return content;
   const untrusted =
+    agentPath ||
     noteProvenance(full) === "external" ||
     noteAgent(full) !== null ||
     hasUnreadableFrontmatter(full);
@@ -587,6 +594,13 @@ export interface WriteGuardDeps {
    * nothing of a note it may not read. Default: everything.
    */
   canRead?: (path: string) => boolean;
+  /**
+   * Lot D (security review): a path whose text is agent content for this
+   * caller whatever its frontmatter says (the agents folder, another
+   * profile's hidden work folder): framed when a refusal shows it.
+   * Default: none.
+   */
+  isAgentPath?: (path: string) => Promise<boolean>;
   /** The secret of the published client id. Default: the instance's signing secret. */
   secret?: () => Promise<string>;
 }
@@ -661,6 +675,7 @@ export function createWriteGuard(
   const settings = (): Promise<VaultWriteSettings> =>
     (settingsP ??= (deps.settings ?? (() => readVaultWriteSettings(kvOf())))());
   const canRead = deps.canRead ?? (() => true);
+  const isAgentPath = deps.isAgentPath ?? (async () => false);
   let publicIdP: Promise<string> | null = null;
   const publicId = (): Promise<string> =>
     (publicIdP ??= publicClientId(writer, deps.secret ?? getSigningSecret));
@@ -738,7 +753,8 @@ export function createWriteGuard(
       ? frameNoteIfUntrusted(
           path,
           whole ? current.content : current.content.slice(0, EXCERPT_CHARS),
-          current.content
+          current.content,
+          await isAgentPath(path).catch(() => true)
         )
       : null;
     return new VaultWriteConflictError({
@@ -1037,7 +1053,21 @@ export function createWriteGuard(
         const current = await read(op.path);
         const seenBefore = await seenVersion(kv, writer, op.path);
         const item: Planned = { index, op, change: null, seenBefore, before: current };
-        if (op.expectedVersion) {
+        if (op.createOnly) {
+          // Lot D (security review): a creation only — never a replacement,
+          // whatever the version (a create-only / append-only rule forced it).
+          if (!current) {
+            item.change = { op: "write", path: op.path, content: op.content, createOnly: true };
+          } else if (
+            replay &&
+            bodyText(current.content) === bodyText(op.content) &&
+            (await wroteLast(op.path, current.sha))
+          ) {
+            item.alreadySha = current.sha;
+          } else {
+            fail(new VaultConflictError(op.path));
+          }
+        } else if (op.expectedVersion) {
           // Case 1: the version the caller names.
           if (current?.sha === op.expectedVersion) {
             item.change = {

@@ -58,6 +58,8 @@ export class ProfileError extends Error {
       | "reserved"
       | "no_version"
       | "reorganizing"
+      /** Vault spec lot D: a path rule refuses the write of the profile note. */
+      | "vault_rule"
   ) {
     super(message);
     this.name = "ProfileError";

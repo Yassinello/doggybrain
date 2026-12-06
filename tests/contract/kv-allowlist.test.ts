@@ -332,6 +332,30 @@ describe("kv-allowlist contract — derived search index", () => {
     expect(Object.keys(backup.entries)).toEqual([VAULT_LAYOUT_KV_KEY]);
   });
 
+  it("RUL-01: settings:vaultRules is configuration — exported, imported only when valid, never ephemeral", async () => {
+    const { VAULT_RULES_KEY, isValidVaultRulesValue } = await import("@/core/vault-rules-store");
+    const { isEphemeralKey, exportBackup } = await import("@/core/backup");
+    const { isExcludedFromExport } = await import("@/core/full-export");
+    const { isImportableSettingKey, kvCategory } = await import("@/core/brain-file");
+    const { makeMemoryKV } = await import("../helpers/memory-kv");
+    expect(VAULT_RULES_KEY).toBe("settings:vaultRules");
+    for (const k of [VAULT_RULES_KEY, `tenant:acme:${VAULT_RULES_KEY}`]) {
+      expect(isEphemeralKey(k), k).toBe(false);
+      expect(isExcludedFromExport(k), k).toBe(false);
+    }
+    expect(kvCategory(VAULT_RULES_KEY)).toBe("settings");
+    expect(isImportableSettingKey(VAULT_RULES_KEY)).toBe(true);
+    expect(isValidVaultRulesValue('{"rules":[{"match":"Sources/**","mode":"create-only"}]}')).toBe(
+      true
+    );
+    expect(isValidVaultRulesValue('{"rules":[{"match":"../x","mode":"open"}]}')).toBe(false);
+    expect(isValidVaultRulesValue("nope")).toBe(false);
+    const mem = makeMemoryKV();
+    await mem.kv.set(VAULT_RULES_KEY, '{"rules":[]}');
+    const backup = await exportBackup({ kv: mem.kv as never });
+    expect(Object.keys(backup.entries)).toEqual([VAULT_RULES_KEY]);
+  });
+
   it("the search index modules never call getKVStore()", () => {
     const dir = join(__dirname, "..", "..", "src", "connectors", "vault", "lib", "search");
     for (const f of readdirSync(dir)) {

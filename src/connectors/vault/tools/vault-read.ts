@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { loadVaultYaml } from "../lib/yaml-safe";
-import { callerCanReadPath, getCallerVaultBackend, VaultZoneError } from "../lib/scoped";
+import {
+  callerAgentContentPath,
+  callerCanReadPath,
+  getCallerVaultBackend,
+  VaultZoneError,
+} from "../lib/scoped";
+import { markAgentContent } from "@/core/untrusted-content";
 import { readFirstExisting } from "../lib/backend";
 import { withMarkdownExtension } from "../lib/paths";
 import { readPreviousVersions, rememberCallerRead } from "../lib/concurrency";
@@ -89,6 +95,9 @@ async function readPrevious(path: string) {
   // Parsed like vault_read, so an external or agent-written version is framed
   // as untrusted by the transport (src/core/untrusted-content.ts).
   const { frontmatter, unreadable, body } = parseNote(prev.content);
+  // Lot D (security review): by its path too — an agents folder, or another
+  // profile's hidden work folder — whatever its frontmatter says.
+  if (await callerAgentContentPath(prev.path || path)) markAgentContent();
   return text({
     path: prev.path,
     previous: true,

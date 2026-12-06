@@ -7,6 +7,7 @@
  * is left untouched. Opt-out: KEBAB_UNTRUSTED_FRAMING=off.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { getConfig } from "./config-facade";
 import type { ToolResult } from "./types";
 import { currentZoneLayoutsNow } from "./vault-layout";
@@ -164,4 +165,28 @@ export function frameUntrustedResult(
       c.type === "text" && c.text ? { ...c, text: frameText(c.text, toolName) } : c
     ),
   };
+}
+
+// ── RUL-09: agent content read by explicit path ─────────────────────
+
+/** What a tool call read that must be framed whatever its text says. */
+export interface ContentMarks {
+  /** A note of a hidden work folder (RUL-09) was read by another client. */
+  agent: boolean;
+}
+
+const contentMarks = new AsyncLocalStorage<ContentMarks>();
+
+/** Run one tool call with its marks (read after it to decide the framing). */
+export function runWithContentMarks<T>(marks: ContentMarks, fn: () => T): T {
+  return contentMarks.run(marks, fn);
+}
+
+/**
+ * RUL-09: the current tool call read a note of another profile's hidden
+ * work folder — its result is framed as agent content. No-op outside a call.
+ */
+export function markAgentContent(): void {
+  const m = contentMarks.getStore();
+  if (m) m.agent = true;
 }

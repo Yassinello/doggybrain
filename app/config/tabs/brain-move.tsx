@@ -978,8 +978,9 @@ export function BringYourBrain({ highlight = false }: { highlight?: boolean }) {
                 This file gives AI clients more rights here
               </p>
               <p className="text-xs text-text-dim">
-                These profiles exist here; the version in the file lets the clients bound to them do
-                more. Check it is what you want, especially for a file you did not export yourself.
+                These profiles (or the vault rules) exist here; the version in the file lets the
+                clients bound to them do more. Check it is what you want, especially for a file you
+                did not export yourself.
               </p>
               <ul className="text-xs text-text-dim list-disc pl-5 space-y-1 break-words">
                 {rights.map((x) => (

@@ -117,7 +117,13 @@ async function searchIndex(params: SearchParams, limit: number, page: number) {
   }
   if (queryTerms(params.query).length === 0) return { fallback: "query" } satisfies Fallback;
   if (params.folder) validateVaultPath(params.folder);
-  const filter = vaultReadFilter(vaultScopeOf(getCallerMeta()), layouts);
+  const scope = vaultScopeOf(getCallerMeta());
+  // RUL-09: other profiles' hidden work folders leave the index results too
+  // (keywords and meaning: `readZones` is applied to both engines).
+  const hidden = scope
+    ? await (await import("@/core/vault-hidden")).hiddenFoldersFor(scope.profileId)
+    : [];
+  const filter = vaultReadFilter(scope, layouts, hidden);
   let folder: { arg: string | undefined; ok: boolean };
   try {
     folder = filter.folder(params.folder);

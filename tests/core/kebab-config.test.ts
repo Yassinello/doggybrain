@@ -488,6 +488,68 @@ describe("kebab_config get", () => {
   });
 });
 
+describe("kebab_config get — vault rules (vault spec lot D, RUL-07)", () => {
+  it("without rules or the option, nothing new is listed (byte-identical)", async () => {
+    const r = out(await call({ action: "get" }));
+    expect(r).not.toHaveProperty("vault_rules");
+    expect(r).not.toHaveProperty("vault_rules_info");
+    for (const p of r.profiles as Record<string, unknown>[]) {
+      expect(p).not.toHaveProperty("vault_rules");
+      expect(p).not.toHaveProperty("hide_work_folder");
+    }
+  });
+
+  it("lists the instance's rules, each profile's rules and hide_work_folder, read only", async () => {
+    kvStore.set(
+      ":settings:vaultRules",
+      JSON.stringify({
+        rules: [{ match: "Sources/**", mode: "create-only", note: "Add a new source." }],
+        updatedAt: "2026-12-05T00:00:00Z",
+      })
+    );
+    const base = brainProfiles[0]!;
+    brainProfiles.push({
+      ...base,
+      id: "captain",
+      name: "Captain",
+      mode: "assist",
+      vaultWrite: ["Captain/"],
+      vaultRules: [{ match: "Captain/rules.md", mode: "read-only" }],
+      hideWorkFolder: true,
+    } as (typeof brainProfiles)[number]);
+    try {
+      const r = out(await call({ action: "get" }));
+      expect(r.vault_rules).toEqual([
+        { rule: 1, match: "Sources/**", mode: "create-only", note: "Add a new source." },
+      ]);
+      expect(String(r.vault_rules_info)).toMatch(/read only/i);
+      const captain = (r.profiles as Record<string, unknown>[]).find((p) => p.id === "captain")!;
+      expect(captain).toMatchObject({
+        vault_rules: [{ rule: 1, match: "Captain/rules.md", mode: "read-only" }],
+        hide_work_folder: true,
+      });
+      // Security review (lot D): the hidden folder's paths only to that profile's own clients.
+      expect(captain).not.toHaveProperty("work_folder");
+      expect(JSON.stringify(r)).not.toContain('Captain/"');
+      caller.meta = {
+        tokenId: null,
+        label: null,
+        profile: null,
+        access: "full",
+        writeAllowed: true,
+        profileId: "captain",
+      } as Meta;
+      const own = out(await call({ action: "get" }));
+      const mine = (own.profiles as Record<string, unknown>[]).find((p) => p.id === "captain")!;
+      expect(mine).toMatchObject({ hide_work_folder: true, work_folder: ["Captain/"] });
+    } finally {
+      caller.meta = null;
+      brainProfiles.pop();
+      kvStore.delete(":settings:vaultRules");
+    }
+  });
+});
+
 // ── propose ──────────────────────────────────────────────────────────
 
 describe("kebab_config propose", () => {

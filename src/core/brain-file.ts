@@ -395,6 +395,9 @@ const IMPORTABLE_SETTING_KEYS = new Set([
   "settings:vaultStorage",
   // LAY-06: written only with referenced notes (they keep their folders).
   "settings:vaultLayout",
+  // Vault spec lot D (RUL-01): the instance's path rules — configuration
+  // that only restricts; an import refuses a list that does not validate.
+  "settings:vaultRules",
 ]);
 
 export function isImportableSettingKey(rawKey: string): boolean {

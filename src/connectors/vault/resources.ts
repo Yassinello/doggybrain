@@ -16,7 +16,7 @@ import { validateVaultPath } from "./lib/paths";
 import { getCallerVaultBackend } from "./lib/scoped";
 import { rememberCallerRead } from "./lib/concurrency";
 import { noteAgent } from "./lib/provenance";
-import { frameText, untrustedFramingEnabled } from "@/core/untrusted-content";
+import { frameText, runWithContentMarks, untrustedFramingEnabled } from "@/core/untrusted-content";
 
 const SCHEME = "vault";
 const URI_PREFIX = `${SCHEME}://`;
@@ -40,7 +40,8 @@ export const vaultResources: ResourceProvider = {
 
   async list(): Promise<ResourceSpec[]> {
     // AGT-08: the caller's view — its read folders, without other agents'
-    // notes under Agents/ (spec §7.5 rule 8).
+    // notes under Agents/ (spec §7.5 rule 8), nor the hidden work folders of
+    // other profiles (RUL-09).
     const tree = await getCallerVaultBackend().tree();
     return tree
       .filter((f) => f.path.endsWith(".md"))
@@ -73,10 +74,12 @@ export const vaultResources: ResourceProvider = {
     }
     // AGT-08: refused outside the caller's read folders; a note written by
     // an Asks first client (`agent:`) is framed as untrusted data.
-    const file = await getCallerVaultBackend().read(path);
+    // RUL-09: a note of another profile's hidden work folder is agent content.
+    const marks = { agent: false };
+    const file = await runWithContentMarks(marks, () => getCallerVaultBackend().read(path));
     // Lot A (WRT-01): this client has now read this version.
     await rememberCallerRead(file);
-    const framed = untrustedFramingEnabled() && noteAgent(file.content) !== null;
+    const framed = untrustedFramingEnabled() && (marks.agent || noteAgent(file.content) !== null);
     return {
       uri,
       mimeType: "text/markdown",

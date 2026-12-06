@@ -36,6 +36,7 @@ import { getKVStore, getTenantKVStore } from "./kv-store";
 import type { DeviceBudgets } from "./devices";
 import type { CallerClient } from "./client-seen";
 import { intersectZones } from "./vault-zones";
+import type { VaultRule } from "./vault-rules";
 import { toMsg } from "./error-utils";
 import { getCurrentTenantId } from "./request-context";
 import { CORE_CONNECTOR_IDS } from "./registry";
@@ -433,6 +434,11 @@ export interface CallerMeta {
    * `approvalChannelOf`; an Asks first caller is always "inbox").
    */
   approvalChannel?: "client" | "inbox";
+  /**
+   * Vault spec lot D (RUL-01): the profile's path rules (src/core/vault-rules.ts),
+   * applied after the instance's by the scoped vault backend. Absent = none.
+   */
+  vaultRules?: readonly VaultRule[] | null;
 }
 
 function mergeBudgets(a: DeviceBudgets | null, b: DeviceBudgets): DeviceBudgets {
@@ -594,6 +600,7 @@ function metaFromStates(callerTokenId: string | null, states: TokenState[]): Cal
           profileName: bound.name,
           profileRole: bound.role ?? null,
           ...(bound.approvalChannel ? { approvalChannel: bound.approvalChannel } : {}),
+          ...(bound.vaultRules?.length ? { vaultRules: bound.vaultRules } : {}),
         }),
   };
 }

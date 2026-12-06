@@ -539,6 +539,36 @@ describe("PRF-07 / §4.2 — backups never write nor delete profiles", () => {
   });
 });
 
+describe("lot D security review — backups never write nor delete the vault path rules", () => {
+  it("neither a redacted nor a full import (merge or replace) changes settings:vaultRules", async () => {
+    const strict = JSON.stringify({
+      rules: [{ match: "**", mode: "read-only" }],
+      updatedAt: "2026-12-05T00:00:00Z",
+    });
+    mem.map.set("settings:vaultRules", strict);
+    const backup = await exportBackup({ kv: mem.kv as never });
+    expect(Object.keys(backup.entries)).toContain("settings:vaultRules");
+    const loose = JSON.stringify({ rules: [{ match: "**", mode: "open" }], updatedAt: "x" });
+    for (const includeSecrets of [false, true]) {
+      for (const mode of ["merge", "replace"] as const) {
+        const r = await importBackup(
+          { ...backup, entries: { "settings:vaultRules": loose, "settings:x": "1" } },
+          { kv: mem.kv as never, includeSecrets, mode }
+        );
+        expect(r.ok).toBe(true);
+        expect(mem.map.get("settings:vaultRules")).toBe(strict);
+      }
+    }
+    // A replace from a backup without rules deletes none either.
+    mem.map.delete("settings:vaultRules");
+    await importBackup(
+      { ...backup, entries: { "settings:vaultRules": loose } },
+      { kv: mem.kv as never, mode: "merge" }
+    );
+    expect(mem.map.has("settings:vaultRules")).toBe(false);
+  });
+});
+
 describe("AGT-05 — default cannot ask first while a dashboard key is or would be its client", () => {
   it("the unbound main key counts for `default`: Asks first is refused with an owner message", async () => {
     delete envVars.ADMIN_AUTH_TOKEN; // the MCP key also opens the dashboard
