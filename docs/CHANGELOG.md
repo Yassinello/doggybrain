@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.41](https://github.com/Yassinello/doggybrain/compare/v0.1.40...v0.1.41) (2026-12-06)
+
+
+### Features
+
+* **vault:** path rules and hidden work folder (lot D) ([#146](https://github.com/Yassinello/doggybrain/issues/146)) ([42e79ae](https://github.com/Yassinello/doggybrain/commit/42e79aedf6a7d2d2048ff2b0a3e81893f052de27))
+
 ## [0.1.40](https://github.com/Yassinello/doggybrain/compare/v0.1.39...v0.1.40) (2026-12-05)
 
 
