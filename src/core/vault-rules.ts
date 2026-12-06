@@ -207,9 +207,10 @@ function firstMatch(path: string, level: VaultRuleLevel): DecidingRule | null {
 }
 
 /**
- * What the rules say about one (normalised) path: first match per level,
+ * The one mode shown for a (normalised) path: first match per level,
  * strictest across levels; on a tie the earlier level (the instance) is
- * named.
+ * named. Display only — the checks use `vaultPathConstraints` (two levels'
+ * modes combine per operation).
  */
 export function decideVaultPath(path: string, levels: readonly VaultRuleLevel[]): PathDecision {
   let best: DecidingRule | null = null;
@@ -222,6 +223,32 @@ export function decideVaultPath(path: string, levels: readonly VaultRuleLevel[])
   }
   if (best === null || best.mode === "open") return { mode: "open", rule: best };
   return { mode: best.mode, rule: best };
+}
+
+/** A mode that constrains (every mode but `open`). */
+export type ConstrainingMode = Exclude<PathMode, "open">;
+
+/**
+ * Security review (lot D): the constraints of every level on one
+ * (normalised) path — the first match of each level, kept per mode (the
+ * instance named first when two levels agree). Modes are not ordered: an
+ * operation runs only if every constraint allows it (read-only refuses
+ * all; approval asks; create-only and append-only still apply once
+ * approved).
+ */
+export type PathConstraints = Partial<Record<ConstrainingMode, DecidingRule>>;
+
+export function vaultPathConstraints(
+  path: string,
+  levels: readonly VaultRuleLevel[]
+): PathConstraints {
+  const out: PathConstraints = {};
+  for (const level of levels) {
+    const hit = firstMatch(path, level);
+    if (!hit || hit.mode === "open") continue;
+    out[hit.mode] ??= hit;
+  }
+  return out;
 }
 
 /** Whether any rule of these levels can match a path under `folder` with this mode. */
@@ -269,6 +296,32 @@ export function ruleRefusalText(rule: DecidingRule, reason: RuleRefusalReason): 
     rule.level === "instance" ? "the instance" : `the profile "${rule.profileName ?? "?"}"`;
   const head = `Refused by vault rule ${rule.index} of ${where} ("${rule.match}", ${rule.mode}): ${REASON_TEXT[reason]}.`;
   return rule.note ? `${head} ${rule.note}` : head;
+}
+
+/**
+ * Security review (lot D, info): a pattern whose last segment is a bare
+ * name — no extension, no glob, no trailing "/" — matches only a path of
+ * exactly that name: "Captain" covers nothing under Captain/, "X/rules"
+ * not X/rules.md. The hint for one pattern, or null.
+ */
+export function vaultRuleShapeWarning(match: string): string | null {
+  const m = match.trim();
+  if (m === "" || m.endsWith("/")) return null;
+  const last = m.slice(m.lastIndexOf("/") + 1);
+  if (last.includes(".") || /[*?]/.test(last)) return null;
+  return m.includes("/")
+    ? `"${m}" matches only a note named exactly "${m}", not "${m}.md": write "${m}.md" for the note, or "${m}/" for a folder.`
+    : `"${m}" matches only a note named exactly "${m}", nothing in a folder of that name: write "${m}/" (or "${m}/**") for the folder.`;
+}
+
+/** The shape hints of a list, one per rule concerned, 1-based. */
+export function vaultRuleShapeWarnings(rules: readonly VaultRule[]): string[] {
+  const out: string[] = [];
+  rules.forEach((r, i) => {
+    const w = vaultRuleShapeWarning(r.match);
+    if (w) out.push(`Rule ${i + 1}: ${w}`);
+  });
+  return out;
 }
 
 /**

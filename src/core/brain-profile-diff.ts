@@ -11,7 +11,8 @@
  * Conservative: anything that could let a client do more is listed (a
  * mode change other than to Read only, a looser tool or group rule, a rule
  * removed, a longer tool / connector / account / skill-tag list or a list
- * removed, wider vault folders, a higher budget, a longer approval). A
+ * removed, wider vault folders, a higher budget, a longer approval, any
+ * change to the vault path rules, the work folder no longer hidden). A
  * narrowing is not listed. Pure module.
  */
 import { MODE_LABELS } from "./brain-profiles";
@@ -32,6 +33,8 @@ export interface ProfileRights {
   vaultWrite?: unknown;
   budgets?: unknown;
   approvalTtlSeconds?: unknown;
+  vaultRules?: unknown;
+  hideWorkFolder?: unknown;
 }
 
 const RULE_RANK: Record<Rule, number> = { blocked: 0, approval: 1, allow: 2 };
@@ -96,6 +99,39 @@ function listDiff(label: string, current: unknown, incoming: unknown, out: strin
     out.push(`${label}: adds ${added.slice(0, 10).join(", ")}${added.length > 10 ? "…" : ""}`);
 }
 
+function ruleKey(r: unknown): string {
+  return JSON.stringify(
+    isRecord(r) ? [r.match ?? null, r.mode ?? null, r.note ?? null] : (r ?? null)
+  );
+}
+
+function ruleText(r: unknown): string {
+  return isRecord(r) ? `"${String(r.match)}" (${String(r.mode)})` : JSON.stringify(r ?? null);
+}
+
+/**
+ * Security review (lot D): what an incoming list of vault path rules
+ * changes in the current one. Conservative — a rule removed, added (an
+ * `open` exception loosens) or a new order (the first match decides) is
+ * listed; the same list (or none on both sides) lists nothing.
+ */
+export function vaultRulesWidening(label: string, current: unknown, incoming: unknown): string[] {
+  const a = Array.isArray(current) ? current : [];
+  const b = Array.isArray(incoming) ? incoming : [];
+  const ka = a.map(ruleKey);
+  const kb = b.map(ruleKey);
+  if (ka.length === kb.length && ka.every((k, i) => k === kb[i])) return [];
+  const removed = a.filter((_, i) => !kb.includes(ka[i]!));
+  const added = b.filter((_, i) => !ka.includes(kb[i]!));
+  const out: string[] = [];
+  const list = (rules: unknown[]) =>
+    `${rules.slice(0, 5).map(ruleText).join(", ")}${rules.length > 5 ? "…" : ""}`;
+  if (removed.length) out.push(`${label}: removes ${list(removed)}`);
+  if (added.length) out.push(`${label}: adds ${list(added)}`);
+  if (out.length === 0) out.push(`${label}: new order (the first rule that matches decides)`);
+  return out;
+}
+
 /**
  * The rights `incoming` would add to `current`, in the owner's words. Empty
  * when the incoming profile gives no client more than it has now.
@@ -131,6 +167,10 @@ export function profileWidening(current: ProfileRights, incoming: ProfileRights)
       if (typeof w !== "number") out.push(`Daily budget ${k}: ${v} → the default`);
       else if (w > v) out.push(`Daily budget ${k}: ${v} → ${w}`);
     }
+  }
+  out.push(...vaultRulesWidening("Vault path rules", current.vaultRules, incoming.vaultRules));
+  if (current.hideWorkFolder === true && incoming.hideWorkFolder !== true) {
+    out.push("Work folder hidden from other clients: on → off");
   }
   const ttlA = typeof current.approvalTtlSeconds === "number" ? current.approvalTtlSeconds : null;
   const ttlB = typeof incoming.approvalTtlSeconds === "number" ? incoming.approvalTtlSeconds : null;

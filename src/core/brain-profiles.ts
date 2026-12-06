@@ -24,6 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import { toMsg } from "./error-utils";
+import { ErrorCode, McpToolError } from "./errors";
 import { getKVStore, kvScanAll, type KVStore } from "./kv-store";
 import { isAccessLevel, type AccessLevel } from "./access-levels";
 import {
@@ -318,8 +319,28 @@ export async function getBrainProfile(id: string): Promise<BrainProfile | null> 
   return s.kind === "ok" ? s.profile : null;
 }
 
-/** Every readable profile, `default` first, then by creation date. */
-export async function listBrainProfiles(): Promise<BrainProfile[]> {
+/** A stored profile that cannot be read, in a strict listing. */
+export class UnreadableBrainProfileError extends McpToolError {
+  constructor(readonly profileId: string) {
+    const text = `The profile "${profileId}" cannot be read, so the work folders it hides cannot be known: this listing is refused. The owner can save the profile again in Doggybrain → Profiles.`;
+    super({
+      code: ErrorCode.CONFIGURATION_ERROR,
+      toolName: "vault",
+      message: text,
+      userMessage: text,
+      retryable: false,
+    });
+    this.name = "UnreadableBrainProfileError";
+  }
+}
+
+/**
+ * Every readable profile, `default` first, then by creation date.
+ * `strict` (security review, RUL-09): a stored value that cannot be read
+ * throws `UnreadableBrainProfileError` instead of being skipped — for the
+ * readers that must fail closed (the hidden work folders).
+ */
+export async function listBrainProfiles(opts: { strict?: boolean } = {}): Promise<BrainProfile[]> {
   const kv = store();
   const keys = (await kvScanAll(kv, `${BRAIN_PROFILE_KEY_PREFIX}*`)).filter((key) => {
     if (!key.startsWith(BRAIN_PROFILE_KEY_PREFIX)) return false;
@@ -333,8 +354,13 @@ export async function listBrainProfiles(): Promise<BrainProfile[]> {
   let hasDefault = false;
   for (const [i, key] of keys.entries()) {
     const id = key.slice(BRAIN_PROFILE_KEY_PREFIX.length);
-    const p = parseBrainProfile(values ? (values[i] ?? null) : await kv.get(key), id);
-    if (!p) continue;
+    const raw = values ? (values[i] ?? null) : await kv.get(key);
+    const p = parseBrainProfile(raw, id);
+    if (!p) {
+      // Deleted since the scan: gone. Present but unreadable: refused when strict.
+      if (opts.strict && raw !== null) throw new UnreadableBrainProfileError(id);
+      continue;
+    }
     if (id === DEFAULT_BRAIN_PROFILE_ID) hasDefault = true;
     out.push(p);
   }

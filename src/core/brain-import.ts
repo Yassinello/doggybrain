@@ -38,7 +38,7 @@ import { emit } from "./events";
 import { toMsg } from "./error-utils";
 import { openStoredValue, resetCredentialHydration, sealStoredValue } from "./credential-store";
 import { importBrainProfile, type BrainProfile } from "./brain-profiles";
-import { profileWidening, type ProfileRights } from "./brain-profile-diff";
+import { profileWidening, vaultRulesWidening, type ProfileRights } from "./brain-profile-diff";
 import { listDevices } from "./devices";
 import { openSecrets, SecretsError } from "./brain-crypto";
 import {
@@ -517,6 +517,40 @@ async function rightsChangeOf(raw: unknown): Promise<RightsChange | null> {
   return { profile: name, when: untouchedDefault ? "always" : "replace", changes };
 }
 
+/** The name the owner sees for the instance's vault rules in a rights change. */
+export const INSTANCE_RULES_LABEL = "Every AI client (vault rules of Memory → Rules)";
+
+function storedRules(raw: string | null | undefined): unknown {
+  try {
+    const v: unknown = JSON.parse(raw ?? "null");
+    return isRecord(v) ? v.rules : null;
+  } catch {
+    // silent-swallow-ok: an unreadable list compares as none (listed as a change).
+    return null;
+  }
+}
+
+/**
+ * Security review (lot D): the instance's vault path rules of the file,
+ * when they would replace different rules here — listed with the rights
+ * changes and written only once the owner confirmed them. Rules where
+ * there are none here only restrict: not listed.
+ */
+async function instanceRulesChange(
+  kv: KVStore,
+  item: BrainItem,
+  status: Status
+): Promise<RightsChange | null> {
+  const incoming = item.keys[VAULT_RULES_KEY];
+  if (incoming === undefined || status !== "conflict") return null;
+  const changes = vaultRulesWidening(
+    "Vault path rules",
+    storedRules(await kv.get(VAULT_RULES_KEY)),
+    storedRules(incoming)
+  );
+  return changes.length ? { profile: INSTANCE_RULES_LABEL, when: "replace", changes } : null;
+}
+
 function emptyReport(category: BrainCategory): CategoryReport {
   return {
     category,
@@ -636,6 +670,7 @@ export async function inspectFile(
     }
     const view = new TargetView(kv);
     const storage: StorageChange[] = [];
+    const rights: RightsChange[] = [];
     for (const raw of items) {
       if (keepsLayoutHere(raw, manifest)) {
         r.unchanged++;
@@ -650,8 +685,11 @@ export async function inspectFile(
       count(r, status, item.label);
       const change = storageChangeOf(item.id, status);
       if (change) storage.push(change);
+      const ruleChange = await instanceRulesChange(kv, item, status);
+      if (ruleChange) rights.push(ruleChange);
     }
     if (storage.length) r.storage = storage;
+    if (rights.length) r.rights = rights;
     return r;
   }
 
@@ -1266,6 +1304,18 @@ async function applyItems(
       r.failed++;
       storageSkipped.push(item.id);
       continue;
+    }
+    // Lot D (security review): different vault rules replace these only once confirmed.
+    if (category === "settings" && job.rightsConfirmed !== true) {
+      const ruleChange = await instanceRulesChange(kv, item, s);
+      if (ruleChange) {
+        r.failed++;
+        warn(
+          job,
+          `The vault path rules of the file were not imported: they change the rules here (${ruleChange.changes.slice(0, 3).join("; ")}). Import the file again and confirm the rights change to bring them.`
+        );
+        continue;
+      }
     }
     for (const [k, v] of Object.entries(item.keys)) {
       if (k === "settings:vaultStorage") storageSetting = v;

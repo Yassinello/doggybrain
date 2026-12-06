@@ -2,7 +2,9 @@
  * Vault spec lot D — where the path rules live, and the rules of one caller.
  *
  *   - Instance rules: `settings:vaultRules` in the TENANT store
- *     (`getContextKVStore()`), `{ rules: VaultRule[], updatedAt }`.
+ *     (`getContextKVStore()`), `{ rules: VaultRule[], updatedAt }` — read
+ *     for a call from the store that owns the vault (`governingVaultKv`:
+ *     the root's when a tenant header reaches the root's repository).
  *     Configuration: exported with the other settings (backup, `.dbrain`).
  *     Read fresh on each tool call that needs them (one KV read), no
  *     process cache. An unreadable value applies as "everything
@@ -16,7 +18,8 @@
  * path through only when it is one of them.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getContextKVStore } from "./request-context";
+import { getContextKVStore, getCurrentTenantId } from "./request-context";
+import { getTenantKVStore } from "./kv-store";
 import { bumpConfigRevision } from "./config-revision";
 import type { KVStore } from "./kv-store";
 import type { CallerMeta } from "./token-scope";
@@ -108,11 +111,34 @@ export function ruleLevelsOf(
   return levels;
 }
 
-/** The rules of the current MCP caller (instance read from the tenant store). */
+/**
+ * Security review (lot D): whether this request, in a tenant namespace,
+ * writes the root's vault — a GitHub repository set in the host's
+ * environment is one for every namespace (a KV vault, a Drive folder or a
+ * repository saved by the tenant is the tenant's own).
+ */
+export async function vaultSharedWithRoot(): Promise<boolean> {
+  if (getCurrentTenantId() === null) return false;
+  const { resolveVaultBackendKind, githubStorageTarget } =
+    await import("@/connectors/vault/lib/select");
+  return resolveVaultBackendKind().kind === "github" && githubStorageTarget()?.source === "env";
+}
+
+/**
+ * The store whose instance rules (and profiles, RUL-09) govern the vault
+ * of this request: the namespace that owns the vault backend — the root's
+ * when a tenant header reaches the root's vault, so the header never
+ * escapes the owner's rules.
+ */
+export async function governingVaultKv(): Promise<KVStore> {
+  return (await vaultSharedWithRoot()) ? getTenantKVStore(null) : getContextKVStore();
+}
+
+/** The rules of the current MCP caller (instance read from the store that governs the vault). */
 export async function callerRuleLevels(
   meta: Pick<CallerMeta, "vaultRules" | "profileName" | "profileId"> | null | undefined
 ): Promise<VaultRuleLevel[]> {
-  const { rules } = await readInstanceVaultRules();
+  const { rules } = await readInstanceVaultRules(await governingVaultKv());
   return ruleLevelsOf(rules, meta);
 }
 

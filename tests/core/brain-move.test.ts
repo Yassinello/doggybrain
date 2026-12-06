@@ -60,9 +60,16 @@ import {
   nextFile,
   type CategoryReport,
   type Strategy,
+  INSTANCE_RULES_LABEL,
 } from "@/core/brain-import";
 import { saveProfile, getProfileContent } from "@/core/profiles";
-import { createBrainProfile, getBrainProfile, deleteBrainProfile } from "@/core/brain-profiles";
+import {
+  createBrainProfile,
+  getBrainProfile,
+  deleteBrainProfile,
+  updateBrainProfile,
+} from "@/core/brain-profiles";
+import { readInstanceVaultRules, writeInstanceVaultRules } from "@/core/vault-rules-store";
 import { getVaultBackend } from "@/connectors/vault/lib/select";
 import { planImport, applyImport } from "@/connectors/skills/lib/importer";
 import { listSkills, getSkillFiles, setSkillFiles } from "@/connectors/skills/store";
@@ -748,5 +755,43 @@ describe("B-04 — a third-party file cannot redirect infrastructure or widen pr
 
     await bringBrain(srcZip, { strategy: "replace", confirmRights: true });
     expect((await getBrainProfile("work"))?.mode).toBe("full");
+  });
+
+  it("lot D security review — the vault rules of a file replace these only once confirmed", async () => {
+    const strict = [{ match: "Sources/**", mode: "read-only" }];
+    const b = makeInstance();
+    use(b);
+    await writeInstanceVaultRules(strict);
+    const work = await createBrainProfile({ name: "Work", mode: "full" });
+    await updateBrainProfile(work.id, { vaultRules: strict });
+    const srcZip = await (async () => {
+      const src = makeInstance();
+      use(src);
+      await writeInstanceVaultRules([{ match: "Sources/**", mode: "open" }]);
+      await createBrainProfile({ name: "Work", mode: "full" });
+      const zip = await buildBrainExport({ notes: "include" });
+      use(b);
+      return zip;
+    })();
+    const first = await bringBrain(srcZip, { strategy: "replace" });
+    const rights = first.reports.flatMap((r) => r.rights ?? []);
+    const instance = rights.find((x) => x.profile === INSTANCE_RULES_LABEL);
+    expect(instance?.when).toBe("replace");
+    expect(instance?.changes.join(" ")).toMatch(
+      /removes "Sources\/\*\*" \(read-only\).*adds "Sources\/\*\*" \(open\)/
+    );
+    // The profile's rules removed by the file: listed too.
+    const prof = rights.find((x) => x.profile === "Work");
+    expect(prof?.changes.join(" ")).toMatch(
+      /Vault path rules: removes "Sources\/\*\*" \(read-only\)/
+    );
+    expect((await readInstanceVaultRules()).rules).toEqual(strict);
+    expect((await getBrainProfile(work.id))?.vaultRules).toEqual(strict);
+    expect((await readImportJob())!.warnings.join(" ")).toMatch(
+      /vault path rules of the file were not imported/
+    );
+
+    await bringBrain(srcZip, { strategy: "replace", confirmRights: true });
+    expect((await readInstanceVaultRules()).rules).toEqual([{ match: "Sources/**", mode: "open" }]);
   });
 });

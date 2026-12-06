@@ -173,6 +173,20 @@ describe("Profiles → Accounts & data", () => {
     expect(patches.at(-1)).toEqual({ vaultRules: null });
   });
 
+  it("security review (lot D): a pattern that matches only one exact name is flagged while typing", () => {
+    render(<VaultRulesBlock profileId="captain" vaultRules={null} onPatch={() => undefined} />);
+    fireEvent.click(screen.getByTestId("vault-rule-add"));
+    const input = screen.getByLabelText("Rule 1: notes matching");
+    fireEvent.change(input, { target: { value: "Captain" } });
+    expect(screen.getByTestId("vault-rule-shape")).toHaveTextContent(
+      /"Captain" matches only a note named exactly "Captain".*write "Captain\/"/
+    );
+    fireEvent.change(input, { target: { value: "X/rules" } });
+    expect(screen.getByTestId("vault-rule-shape")).toHaveTextContent(/not "X\/rules\.md"/);
+    fireEvent.change(input, { target: { value: "Captain/" } });
+    expect(screen.queryByTestId("vault-rule-shape")).toBeNull();
+  });
+
   it("RUL-09: an Asks first profile offers 'Hide its work folder from other clients' (off by default)", () => {
     const patches: unknown[] = [];
     render(

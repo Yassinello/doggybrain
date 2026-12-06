@@ -527,9 +527,23 @@ describe("kebab_config get — vault rules (vault spec lot D, RUL-07)", () => {
       expect(captain).toMatchObject({
         vault_rules: [{ rule: 1, match: "Captain/rules.md", mode: "read-only" }],
         hide_work_folder: true,
-        work_folder: ["Captain/"],
       });
+      // Security review (lot D): the hidden folder's paths only to that profile's own clients.
+      expect(captain).not.toHaveProperty("work_folder");
+      expect(JSON.stringify(r)).not.toContain('Captain/"');
+      caller.meta = {
+        tokenId: null,
+        label: null,
+        profile: null,
+        access: "full",
+        writeAllowed: true,
+        profileId: "captain",
+      } as Meta;
+      const own = out(await call({ action: "get" }));
+      const mine = (own.profiles as Record<string, unknown>[]).find((p) => p.id === "captain")!;
+      expect(mine).toMatchObject({ hide_work_folder: true, work_folder: ["Captain/"] });
     } finally {
+      caller.meta = null;
       brainProfiles.pop();
       kvStore.delete(":settings:vaultRules");
     }

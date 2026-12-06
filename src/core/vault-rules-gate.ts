@@ -16,7 +16,7 @@
 import type { CallerMeta } from "./token-scope";
 import type { VaultTargetContext, VaultTargetsOf } from "./types";
 import {
-  decideVaultPath,
+  vaultPathConstraints,
   hasRuleOfMode,
   rulesMayApplyUnder,
   type VaultRuleLevel,
@@ -53,7 +53,9 @@ export function targetNeedsApproval(target: string, levels: readonly VaultRuleLe
   }
   if (n === "") return false;
   if (n.endsWith("/")) return rulesMayApplyUnder(n, levels, "approval");
-  return decideVaultPath(n, levels).mode === "approval";
+  // Any level saying approval asks (read-only refuses without asking).
+  const c = vaultPathConstraints(n, levels);
+  return c.approval !== undefined && c["read-only"] === undefined;
 }
 
 /**

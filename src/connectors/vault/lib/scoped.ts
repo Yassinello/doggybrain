@@ -96,16 +96,17 @@ import { decideToolAccess, type AccessGatedTool } from "@/core/tool-access";
 import { toolGateContext } from "@/core/tool-gate-context";
 import { shouldPropose } from "@/core/tool-rules";
 import {
-  decideVaultPath,
+  vaultPathConstraints,
+  type PathConstraints,
   ruleRefusalText,
   type DecidingRule,
-  type PathDecision,
   type RuleRefusalReason,
   type VaultRule,
   type VaultRuleLevel,
 } from "@/core/vault-rules";
 import {
   isApprovedVaultTarget,
+  governingVaultKv,
   readInstanceVaultRules,
   ruleLevelsOf,
 } from "@/core/vault-rules-store";
@@ -113,6 +114,7 @@ import { markAgentContent } from "@/core/untrusted-content";
 import {
   computeStats,
   type BatchOptions,
+  type SearchOutcome,
   type VaultBackend,
   type VaultBatchOp,
   type VaultBatchOutcome,
@@ -338,6 +340,20 @@ export interface VaultReadFilter {
   readPrefixes: string[] | null;
 }
 
+/**
+ * RUL-09 (security review): a path under a hidden folder that the caller
+ * may still see — one of its own read or write folders is that hidden
+ * folder or inside it, and the path is in that folder. A folder ABOVE the
+ * hidden one (a parent, the root) grants nothing.
+ */
+export function isGrantedHidden(
+  p: string,
+  zones: readonly string[],
+  hidden: readonly string[]
+): boolean {
+  return zones.some((z) => z !== "" && isInZone(z, hidden) && p.startsWith(z));
+}
+
 export function vaultReadFilter(
   scope: VaultCallerScope | null,
   layouts: readonly ZoneLayout[] = currentZoneLayouts(),
@@ -365,6 +381,8 @@ export function vaultReadFilter(
   function canRead(p: string): boolean {
     return s.read === null || own(p);
   }
+
+  const ownZones = [...(s.read ?? []), ...(s.write ?? [])];
 
   /** RUL-09, legacy caller: under another profile's hidden work folder. */
   function inHidden(path: string): boolean {
@@ -395,7 +413,8 @@ export function vaultReadFilter(
         return false;
       }
       if (!canRead(p)) return false;
-      return (!isAgentsPath(p, layouts) && !isInZone(p, hidden)) || own(p);
+      if (isAgentsPath(p, layouts) && !own(p)) return false;
+      return !isInZone(p, hidden) || isGrantedHidden(p, ownZones, hidden);
     },
     folder(folder: string | undefined) {
       if (!zonedReads) return { arg: folder, ok: true };
@@ -406,6 +425,11 @@ export function vaultReadFilter(
     },
   };
 }
+
+/** The scoped search reads the storage's matches in pages of this size… */
+const SEARCH_SCAN_PAGE = 100;
+/** …at most this many pages (500 matches) before counting. */
+const SEARCH_SCAN_PAGES = 5;
 
 /** What the rule checker of one call can do (see `vaultRuleChecker`). */
 export type VaultRuleChecker = ReturnType<typeof vaultRuleChecker>;
@@ -432,13 +456,18 @@ export function vaultRuleChecker(
   const refuseRule = (rule: DecidingRule, reason: RuleRefusalReason) =>
     new VaultRuleError(rule, reason);
 
-  /** What the rules say about a path (open when there are none). */
-  async function ruleFor(path: string): Promise<{ p: string; d: PathDecision }> {
+  /** The constraints of the rules on a note path (none when there are no rules). */
+  async function constraintsFor(path: string): Promise<{ p: string; c: PathConstraints }> {
     const levels = await ruleLevels();
-    if (levels.length === 0) return { p: path, d: { mode: "open", rule: null } };
+    if (levels.length === 0) return { p: path, c: {} };
     // Path valid first: a rule is only matched against a normalised path.
     const p = norm(path);
-    return { p, d: decideVaultPath(p, levels) };
+    // Security review: "" or "x/" is a folder, never a note — no rule would
+    // match it as one, so it is refused rather than read as open.
+    if (p === "" || p.endsWith("/")) {
+      throw new VaultZoneError(`"${path}" is not the path of a note: name a note, not a folder.`);
+    }
+    return { p, c: vaultPathConstraints(p, levels) };
   }
 
   async function readOrNull(p: string): Promise<VaultFile | null> {
@@ -448,6 +477,12 @@ export function vaultRuleChecker(
       if (err instanceof VaultNotFoundError) return null;
       throw err;
     }
+  }
+
+  /** read-only refuses all; approval needs this call's approval (create-only / append-only still apply after). */
+  function refuseFirst(p: string, c: PathConstraints): void {
+    if (c["read-only"]) throw refuseRule(c["read-only"], "read-only");
+    if (c.approval && !isApprovedVaultTarget(p)) throw refuseRule(c.approval, "approval");
   }
 
   /**
@@ -461,58 +496,69 @@ export function vaultRuleChecker(
     content: string,
     opts: WriteOptions | undefined
   ): Promise<{ opts: WriteOptions | undefined; forcedCreate: DecidingRule | null }> {
-    const { p, d } = await ruleFor(path);
-    const rule = d.rule;
-    if (d.mode === "open" || rule === null) return { opts, forcedCreate: null };
-    switch (d.mode) {
-      case "read-only":
-        throw refuseRule(rule, "read-only");
-      case "approval":
-        if (!isApprovedVaultTarget(p)) throw refuseRule(rule, "approval");
-        return { opts, forcedCreate: null };
-      case "create-only":
-        if (opts?.createOnly) return { opts, forcedCreate: null };
-        if (opts?.expectedVersion) throw refuseRule(rule, "exists");
-        return { opts: { ...opts, createOnly: true }, forcedCreate: rule };
-      case "append-only": {
-        if (opts?.createOnly) return { opts, forcedCreate: null };
-        const current = await readOrNull(p);
-        if (!current) return { opts: { ...opts, createOnly: true }, forcedCreate: rule };
-        if (opts?.expectedVersion && opts.expectedVersion !== current.sha) {
-          throw new VaultConflictError(p);
-        }
-        if (!isAppendOf(current.content, content)) throw refuseRule(rule, "append-only-rewrite");
-        // Written at the version checked: a change meanwhile is a conflict.
-        return { opts: { ...opts, expectedVersion: current.sha }, forcedCreate: null };
+    const { p, c } = await constraintsFor(path);
+    const createOnly = c["create-only"];
+    if (c["read-only"]) throw refuseRule(c["read-only"], "read-only");
+    // A replacement no approval can allow is refused before asking for one.
+    if (createOnly && opts?.expectedVersion && !opts.createOnly) {
+      throw refuseRule(createOnly, "exists");
+    }
+    refuseFirst(p, c);
+    if (createOnly) {
+      // Dominates append-only: no change at all to an existing note.
+      if (opts?.createOnly) return { opts, forcedCreate: null };
+      return { opts: { ...opts, createOnly: true }, forcedCreate: createOnly };
+    }
+    const appendOnly = c["append-only"];
+    if (appendOnly) {
+      if (opts?.createOnly) return { opts, forcedCreate: null };
+      const current = await readOrNull(p);
+      if (!current) return { opts: { ...opts, createOnly: true }, forcedCreate: appendOnly };
+      if (opts?.expectedVersion && opts.expectedVersion !== current.sha) {
+        throw new VaultConflictError(p);
       }
+      if (!isAppendOf(current.content, content)) {
+        throw refuseRule(appendOnly, "append-only-rewrite");
+      }
+      // Written at the version checked: a change meanwhile is a conflict.
+      return { opts: { ...opts, expectedVersion: current.sha }, forcedCreate: null };
     }
     return { opts, forcedCreate: null };
   }
 
   /** The rules on removing a note (a delete, or the source of a move). */
   async function rulesOnRemove(path: string): Promise<void> {
-    const { p, d } = await ruleFor(path);
-    const rule = d.rule;
-    if (d.mode === "open" || rule === null) return;
-    if (d.mode === "read-only") throw refuseRule(rule, "read-only");
-    if (d.mode === "create-only") throw refuseRule(rule, "create-only-change");
-    if (d.mode === "append-only") throw refuseRule(rule, "append-only-remove");
-    if (!isApprovedVaultTarget(p)) throw refuseRule(rule, "approval");
+    const { p, c } = await constraintsFor(path);
+    // What no approval can allow is refused before asking for one.
+    if (c["read-only"]) throw refuseRule(c["read-only"], "read-only");
+    if (c["create-only"]) throw refuseRule(c["create-only"], "create-only-change");
+    if (c["append-only"]) throw refuseRule(c["append-only"], "append-only-remove");
+    refuseFirst(p, c);
   }
 
   /** The rules on the destination of a move (a creation, or a replacement with `overwrite`). */
   async function rulesOnMoveTo(path: string, overwrite: boolean): Promise<void> {
-    const { p, d } = await ruleFor(path);
-    const rule = d.rule;
-    if (d.mode === "open" || rule === null) return;
-    if (d.mode === "read-only") throw refuseRule(rule, "read-only");
-    if (d.mode === "approval") {
-      if (!isApprovedVaultTarget(p)) throw refuseRule(rule, "approval");
-      return;
-    }
+    const { p, c } = await constraintsFor(path);
+    if (c["read-only"]) throw refuseRule(c["read-only"], "read-only");
     // create-only / append-only: a free destination is a creation (the
     // storage refuses a taken one without `overwrite`); never a replacement.
-    if (overwrite) throw refuseRule(rule, "exists");
+    const keeps = c["create-only"] ?? c["append-only"];
+    if (keeps && overwrite) throw refuseRule(keeps, "exists");
+    refuseFirst(p, c);
+  }
+
+  /**
+   * After an `assist` client's marking (rule 6): the body written over an
+   * existing note in an append-only folder must still only add to it (the
+   * marking may not rewrite its frontmatter).
+   */
+  async function checkMarkedAppend(path: string, before: string | null, body: string) {
+    if (before === null) return;
+    const { c } = await constraintsFor(path);
+    const appendOnly = c["append-only"];
+    if (appendOnly && !isAppendOf(before, body)) {
+      throw refuseRule(appendOnly, "append-only-rewrite");
+    }
   }
 
   /** The rules on one operation of a batch: the op as it may run, or a refusal. */
@@ -527,13 +573,11 @@ export function vaultRuleChecker(
       return op;
     }
     if (op.op === "append") {
-      const { p, d } = await ruleFor(op.path);
-      const rule = d.rule;
-      if (d.mode === "open" || rule === null || d.mode === "append-only") return op;
-      if (d.mode === "read-only") throw refuseRule(rule, "read-only");
+      const { p, c } = await constraintsFor(op.path);
+      if (c["read-only"]) throw refuseRule(c["read-only"], "read-only");
       // A batch append may extend an existing note: never in a create-only folder.
-      if (d.mode === "create-only") throw refuseRule(rule, "create-only-change");
-      if (!isApprovedVaultTarget(p)) throw refuseRule(rule, "approval");
+      if (c["create-only"]) throw refuseRule(c["create-only"], "create-only-change");
+      refuseFirst(p, c);
       return op;
     }
     const { opts, forcedCreate } = await rulesOnWrite(op.path, op.content, {
@@ -557,7 +601,14 @@ export function vaultRuleChecker(
     };
   }
 
-  return { ruleFor, rulesOnWrite, rulesOnRemove, rulesOnMoveTo, rulesOnBatchOp };
+  return {
+    constraintsFor,
+    rulesOnWrite,
+    rulesOnRemove,
+    rulesOnMoveTo,
+    rulesOnBatchOp,
+    checkMarkedAppend,
+  };
 }
 
 /** Wrap `inner` for one caller. `scope === null` returns `inner` itself. */
@@ -617,10 +668,23 @@ export function scopedVaultBackend(
       p = path;
     }
     if (!isInZone(p, hidden)) return false;
-    return !(
-      (s.read !== null && isInZone(p, s.read)) ||
-      (s.write !== null && isInZone(p, s.write))
-    );
+    return !isGrantedHidden(p, [...(s.read ?? []), ...(s.write ?? [])], hidden);
+  }
+
+  /**
+   * Lot D (security review): a note whose text is agent content by its
+   * path — under an agents folder, or under a hidden work folder of
+   * another profile — framed whatever its frontmatter says.
+   */
+  async function isAgentContentPath(path: string): Promise<boolean> {
+    let p: string;
+    try {
+      p = normalizeZonePath(path);
+    } catch {
+      // silent-swallow-ok: compared as given.
+      p = path;
+    }
+    return isAgentsPath(p, await zoneLayouts()) || isInZone(p, await hiddenFolders());
   }
 
   /** The read rules with this call's layouts (rule 8 hides their agents folders). */
@@ -636,7 +700,7 @@ export function scopedVaultBackend(
     (levelsP ??= (async () => {
       const instance = deps.instanceRules
         ? await deps.instanceRules()
-        : (await readInstanceVaultRules()).rules;
+        : (await readInstanceVaultRules(await governingVaultKv())).rules;
       return ruleLevelsOf(instance, {
         vaultRules: s.profileRules ?? null,
         profileName: s.profileName ?? null,
@@ -810,8 +874,10 @@ export function scopedVaultBackend(
   /** Rule 6: the frontmatter an `assist` write always carries. */
   async function markForAssist(p: string, content: string): Promise<string> {
     let existingExternal = false;
+    let before: string | null = null;
     try {
-      existingExternal = noteProvenance((await inner.read(p)).content) === "external";
+      before = (await inner.read(p)).content;
+      existingExternal = noteProvenance(before) === "external";
     } catch (err) {
       // A new note has no provenance to keep; any other error fails closed.
       if (!(err instanceof VaultNotFoundError)) throw err;
@@ -830,6 +896,9 @@ export function scopedVaultBackend(
         "The note's frontmatter cannot carry this client's label (agent:). Write it without YAML anchors or aliases."
       );
     }
+    // Security review (lot D): in an append-only folder the marking must not
+    // rewrite the existing note (its frontmatter included).
+    await rules.checkMarkedAppend(p, before, marked);
     return marked;
   }
 
@@ -837,7 +906,11 @@ export function scopedVaultBackend(
   // the zone checks and before the budget is charged (a refusal costs nothing).
   // Security review: a refusal shows nothing of a note outside the read folders.
   const guard = s.writer
-    ? createWriteGuard(inner, s.writer, { canRead: canReadPathSafe, ...deps.writes })
+    ? createWriteGuard(inner, s.writer, {
+        canRead: canReadPathSafe,
+        isAgentPath: isAgentContentPath,
+        ...deps.writes,
+      })
     : null;
 
   const wrapped: VaultBackend = {
@@ -1004,11 +1077,39 @@ export function scopedVaultBackend(
           method: inner.kind === "kv" ? "kv_index" : "tree_grep",
         };
       }
-      const out = await inner.search(query, zonedReads ? { ...opts, folder: arg } : opts);
+      const folderArg = zonedReads ? arg : opts.folder;
       const { visible } = await readFilter();
-      const results = out.results.filter((r) => visible(r.path));
-      const removed = out.results.length - results.length;
-      return { ...out, results, totalCount: Math.max(results.length, out.totalCount - removed) };
+      // Security review (lot D): filtered BEFORE paginating and counting — the
+      // count never reveals how many hidden or other agents' notes match.
+      // Read in pages of SEARCH_SCAN_PAGE, at most SEARCH_SCAN_PAGES of them.
+      const shown: SearchOutcome["results"] = [];
+      let last: SearchOutcome | null = null;
+      let exhausted = false;
+      for (let k = 1; k <= SEARCH_SCAN_PAGES; k++) {
+        last = await inner.search(query, {
+          ...(folderArg !== undefined ? { folder: folderArg } : {}),
+          limit: SEARCH_SCAN_PAGE,
+          page: k,
+        });
+        shown.push(...last.results.filter((r) => visible(r.path)));
+        if (
+          last.results.length < SEARCH_SCAN_PAGE ||
+          k * SEARCH_SCAN_PAGE >= last.totalCount ||
+          last.truncated
+        ) {
+          exhausted = true;
+          break;
+        }
+      }
+      const start = (opts.page - 1) * opts.limit;
+      const results = shown.slice(start, start + opts.limit);
+      return {
+        results,
+        totalCount: shown.length,
+        method: last?.method ?? (inner.kind === "kv" ? "kv_index" : "tree_grep"),
+        // More matches than were read (or the KV scan's cap): the count is a floor.
+        ...(!exhausted || last?.truncated ? { truncated: true } : {}),
+      };
     },
 
     async recent(limit, opts) {
@@ -1059,8 +1160,23 @@ export function scopedVaultBackend(
     for (const e of entries) {
       const path = e.type === "dir" && !e.path.endsWith("/") ? `${e.path}/` : e.path;
       if (!(await isHiddenFromCaller(path))) out.push(e);
+      // A folder on the way to one of the caller's own folders inside a hidden one.
+      else if (e.type === "dir" && (await leadsToGrantedFolder(path))) out.push(e);
     }
     return out;
+  }
+
+  /** RUL-09: a folder that contains one of the caller's own folders inside a hidden one. */
+  async function leadsToGrantedFolder(dir: string): Promise<boolean> {
+    const hidden = await hiddenFolders();
+    let d: string;
+    try {
+      d = normalizeZonePath(dir);
+    } catch {
+      // silent-swallow-ok: not listed.
+      return false;
+    }
+    return readable().some((z) => z !== "" && isInZone(z, hidden) && z.startsWith(d));
   }
 
   /** A file entry of `list`: readable (other agents' notes stay listable by folder). */
@@ -1090,6 +1206,28 @@ export function callerCanReadPath(path: string): boolean {
     // silent-swallow-ok: a path that cannot be normalised is not readable.
     return false;
   }
+}
+
+/**
+ * Lot D (security review): whether a note read from somewhere else than
+ * the storage (the version kept by lot A) is agent content by its path
+ * for the current caller — under an agents folder, or under another
+ * profile's hidden work folder. Such a text is framed whatever its
+ * frontmatter says.
+ */
+export async function callerAgentContentPath(path: string): Promise<boolean> {
+  let p: string;
+  try {
+    p = normalizeZonePath(path);
+  } catch {
+    // silent-swallow-ok: compared as given.
+    p = path;
+  }
+  if (isAgentsPath(p, zoneLayoutsOf(await getVaultLayoutState()))) return true;
+  const scope = vaultScopeOf(getCallerMeta());
+  if (!scope) return false;
+  const { hiddenFoldersFor } = await import("@/core/vault-hidden");
+  return isInZone(p, await hiddenFoldersFor(scope.profileId));
 }
 
 /**
@@ -1126,6 +1264,9 @@ export function callerVaultRuleChecker(inner: Pick<VaultBackend, "read">): Vault
   let levelsP: Promise<VaultRuleLevel[]> | null = null;
   return vaultRuleChecker(
     inner,
-    () => (levelsP ??= readInstanceVaultRules().then((r) => ruleLevelsOf(r.rules, meta)))
+    () =>
+      (levelsP ??= governingVaultKv()
+        .then((kv) => readInstanceVaultRules(kv))
+        .then((r) => ruleLevelsOf(r.rules, meta)))
   );
 }

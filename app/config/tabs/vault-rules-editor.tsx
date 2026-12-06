@@ -18,6 +18,7 @@ import {
   PATH_MODE_LABELS,
   VAULT_RULES_MAX,
   VAULT_RULE_NOTE_MAX,
+  vaultRuleShapeWarning,
   type PathMode,
   type VaultRule,
 } from "@/core/vault-rules";
@@ -134,6 +135,11 @@ export function VaultRulesEditor({
               <p id={`${base}-h${i}`} className="text-[11px] text-text-muted">
                 {PATH_MODE_HINTS[r.mode]}
               </p>
+              {vaultRuleShapeWarning(r.match) && (
+                <p className="text-[11px] text-orange" data-testid="vault-rule-shape">
+                  {vaultRuleShapeWarning(r.match)}
+                </p>
+              )}
               <div>
                 <label htmlFor={`${base}-n${i}`} className="block text-xs text-text-dim">
                   Note shown to the AI client when refused (optional)

@@ -342,7 +342,7 @@ export function VaultRulesBlock({
   return (
     <Block
       title="Note rules"
-      description="Protect parts of your notes from this profile's clients only, on top of the rules of Memory → Rules (which apply to every client). The strictest rule wins: a profile rule can only tighten."
+      description="Protect parts of your notes from this profile's clients only, on top of the rules of Memory → Rules (which apply to every client). Both apply: a change is made only if every rule that matches allows it, so a profile rule can only tighten."
     >
       <VaultRulesEditor rules={rows} onChange={change} label="Rules of this profile" />
       <div className="mt-3">

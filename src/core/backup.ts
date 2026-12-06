@@ -137,8 +137,13 @@ export const AUTHZ_KEY_PREFIXES: readonly string[] = ["devices:", "brainprofile:
  * (AI clients come back as entries to reconnect, never as `devices:*`
  * keys), keeps what is here unless the owner chose "replace", and never
  * re-creates a profile deleted here.
+ *
+ * Lot D (security review): the instance's vault path rules
+ * (`settings:vaultRules`) likewise — an import never loosens or swaps
+ * them; they change in Memory → Rules, or through "Bring your brain"
+ * where the owner sees them in the widening diff.
  */
-const NEVER_IMPORTED_PREFIXES: readonly string[] = ["brainprofile:"];
+const NEVER_IMPORTED_PREFIXES: readonly string[] = ["brainprofile:", "settings:vaultRules"];
 
 function isNeverImported(key: string): boolean {
   const k = stripTenantPrefix(key);

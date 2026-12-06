@@ -11,10 +11,14 @@ import { getBrainProfile, type BrainProfile } from "@/core/brain-profiles";
 import { getVaultLayout } from "@/core/vault-layout-store";
 import {
   decideVaultPath,
+  vaultPathConstraints,
+  type ConstrainingMode,
+  type PathConstraints,
   PATH_MODES,
   PATH_MODE_HINTS,
   PATH_MODE_LABELS,
   validateVaultRules,
+  vaultRuleShapeWarnings,
   vaultRuleWarnings,
   type DecidingRule,
   type PathMode,
@@ -51,7 +55,7 @@ export async function vaultRulesStatus(): Promise<VaultRulesStatus> {
   return {
     rules,
     updatedAt,
-    warnings: vaultRuleWarnings(rules, layout),
+    warnings: [...vaultRuleShapeWarnings(rules), ...vaultRuleWarnings(rules, layout)],
     modes: RULE_MODES,
     layout: {
       memoryDir: layout.memoryDir,
@@ -64,7 +68,12 @@ export async function vaultRulesStatus(): Promise<VaultRulesStatus> {
 /** RUL-05 warnings for a draft list (throws `VaultRulesError` when invalid). */
 export async function checkVaultRules(input: unknown): Promise<{ warnings: string[] }> {
   const rules = validateVaultRules(input);
-  return { warnings: vaultRuleWarnings(rules, await getVaultLayout()) };
+  return {
+    warnings: [
+      ...vaultRuleShapeWarnings(rules),
+      ...vaultRuleWarnings(rules, await getVaultLayout()),
+    ],
+  };
 }
 
 export type RuleOutcome = "allowed" | "approval" | "refused";
@@ -98,6 +107,31 @@ export function operationsOf(mode: PathMode): RuleOperations {
     case "append-only":
       return { ...all("refused"), create: "allowed", append: "allowed" };
   }
+}
+
+const OUTCOME_RANK: Readonly<Record<RuleOutcome, number>> = {
+  allowed: 0,
+  approval: 1,
+  refused: 2,
+};
+
+/**
+ * Security review (lot D): what each kind of change gets under the
+ * constraints of every level — per operation, the strictest outcome of
+ * each mode (an operation runs only if every level allows it).
+ */
+export function operationsUnder(c: PathConstraints): RuleOperations {
+  let out = operationsOf("open");
+  for (const mode of Object.keys(c) as ConstrainingMode[]) {
+    const ops = operationsOf(mode);
+    out = Object.fromEntries(
+      (Object.keys(out) as (keyof RuleOperations)[]).map((k) => [
+        k,
+        OUTCOME_RANK[ops[k]] > OUTCOME_RANK[out[k]] ? ops[k] : out[k],
+      ])
+    ) as unknown as RuleOperations;
+  }
+  return out;
 }
 
 export interface RuleTestResult {
@@ -159,7 +193,9 @@ export async function testVaultRulePath(input: {
     before,
     mode: decision.mode,
     rule: decision.rule,
-    operations: operationsOf(before ? "read-only" : decision.mode),
+    operations: before
+      ? operationsOf("read-only")
+      : operationsUnder(vaultPathConstraints(path, levels)),
   };
 }
 
