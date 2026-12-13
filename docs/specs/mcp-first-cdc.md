@@ -1,6 +1,6 @@
 # Cahier des charges — MCP first, règles permanentes, audit d'usage
 
-> Statut : **v1, à valider par le propriétaire** (13/12/2026). Base : `main` @ v0.1.41 (`db07384`).
+> Statut : **v2, décisions du propriétaire intégrées** (13/12/2026 : les neuf recommandations du §11 sont validées ; tous les lots M1 à M4 sont lancés jusqu'à la production). Base : `main` @ v0.1.41 (`db07384`).
 > Source : brief rédigé le 13/12/2026 à partir de la lecture du code et d'un essai d'audit sur l'historique Claude Code du propriétaire. Le brief est traité comme une **proposition à analyser** : chaque constat a été revérifié dans le code (§1), chaque demande est gardée, changée ou abandonnée avec sa raison (§2). Les données personnelles de l'essai (messages, chiffres d'usage) restent hors du dépôt.
 > Liens : [`personal-brain-cdc.md`](./personal-brain-cdc.md) (modèle de menace §6, file de propositions PRP), [`profiles-cdc.md`](./profiles-cdc.md) (modes, approbation dans le client §2.4), [`vault-cdc.md`](./vault-cdc.md) (lot E « créer un client depuis la conversation », règles de chemin), [`skills-library-v2.md`](./skills-library-v2.md), [`docs/SECURITY.md`](../SECURITY.md).
 > Contraintes dures :
@@ -272,7 +272,9 @@ Doggybrain ne reçoit jamais l'historique : il reçoit des propositions et un ra
 
 Total : environ 15 à 17 jours. Une PR par lot. M4 peut se découper (PAR-02 seul d'abord, puisqu'il était déjà prévu). Chaque PR reçoit une revue de sécurité indépendante avant fusion, avec l'invariant suivant : **aucune confirmation ne s'obtient sans un humain, et aucun droit ne s'élargit dans le client.**
 
-## 11. Questions à trancher
+## 11. Questions tranchées
+
+Le propriétaire a validé les neuf recommandations le 13/12/2026 : elles valent décision.
 
 | N°  | Question                                                                                                | Recommandation                                                                                                             |
 | --- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
