@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.44](https://github.com/Yassinello/doggybrain/compare/v0.1.43...v0.1.44) (2026-12-14)
+
+
+### Features
+
+* **audit:** usage audit with one confirmation batch (MCP first, lot M3) ([#156](https://github.com/Yassinello/doggybrain/issues/156)) ([147d3b4](https://github.com/Yassinello/doggybrain/commit/147d3b4e55f7260d7a55798a8c597121f184fe53))
+
 ## [0.1.43](https://github.com/Yassinello/doggybrain/compare/v0.1.42...v0.1.43) (2026-12-14)
 
 
