@@ -585,21 +585,16 @@ async function permanentRulesChange(
   const there = parsePermanentRules(incoming).rules;
   const hereKeys = new Set(here.map(key));
   const thereKeys = new Set(there.map(key));
+  // Lot M2 review (finding 3): every rule the import adds or takes away,
+  // in full (a rule is one line of at most 200 characters, 50 at most).
   const show = (r: PermanentRule) =>
-    `"${r.text.length > 80 ? `${r.text.slice(0, 79)}…` : r.text}" (${scopeText(r.scope)}${r.active ? "" : ", off"})`;
+    `"${r.text}" (${scopeText(r.scope)}${r.active ? "" : ", off"})`;
   const added = there.filter((r) => !hereKeys.has(key(r)));
   const removed = here.filter((r) => !thereKeys.has(key(r)));
-  const changes: string[] = [];
-  if (added.length) {
-    changes.push(
-      `Permanent rules: adds ${added.slice(0, 5).map(show).join(", ")}${added.length > 5 ? "…" : ""}`
-    );
-  }
-  if (removed.length) {
-    changes.push(
-      `Permanent rules: removes ${removed.slice(0, 5).map(show).join(", ")}${removed.length > 5 ? "…" : ""}`
-    );
-  }
+  const changes: string[] = [
+    ...added.map((r) => `Permanent rule added: ${show(r)}`),
+    ...removed.map((r) => `Permanent rule removed: ${show(r)}`),
+  ];
   if (changes.length === 0) return null;
   return {
     profile: PERMANENT_RULES_LABEL,

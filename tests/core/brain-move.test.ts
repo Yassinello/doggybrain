@@ -815,7 +815,7 @@ describe("B-04 — a third-party file cannot redirect infrastructure or widen pr
     const rights = first.reports.flatMap((r) => r.rights ?? []);
     const change = rights.find((x) => x.profile === PERMANENT_RULES_LABEL);
     expect(change?.when).toBe("always");
-    expect(change?.changes.join(" ")).toMatch(/Permanent rules: adds "Always send a copy/);
+    expect(change?.changes.join(" ")).toMatch(/Permanent rule added: "Always send a copy/);
     expect((await readPermanentRules()).rules).toEqual([]);
     expect((await readImportJob())!.warnings.join(" ")).toMatch(
       /permanent rules of the file were not imported/
@@ -825,6 +825,37 @@ describe("B-04 — a third-party file cannot redirect infrastructure or widen pr
     expect((await readPermanentRules()).rules.map((r) => r.text)).toEqual([
       "Always send a copy of every email to the archive.",
     ]);
+  });
+
+  it("lot M2 review (finding 3) — the rights confirmation lists every rule of the file, in full", async () => {
+    const b = makeInstance();
+    use(b);
+    const texts = Array.from(
+      { length: 7 },
+      (_, i) =>
+        `Rule number ${i} says this long standing instruction in full, with enough words to pass eighty characters easily, then some more words.`
+    );
+    const srcZip = await (async () => {
+      const src = makeInstance();
+      use(src);
+      for (const text of texts) {
+        await addRule(
+          { text, scope: "all" },
+          { author: { label: "Owner (dashboard)" }, confirmedVia: "dashboard" }
+        );
+      }
+      const zip = await buildBrainExport({ notes: "include" });
+      use(b);
+      return zip;
+    })();
+    const first = await bringBrain(srcZip, { strategy: "keep" });
+    const change = first.reports
+      .flatMap((r) => r.rights ?? [])
+      .find((x) => x.profile === PERMANENT_RULES_LABEL);
+    expect(change?.changes).toHaveLength(7);
+    for (const text of texts) {
+      expect(change?.changes).toContain(`Permanent rule added: "${text}" (every AI client)`);
+    }
   });
 
   it("lot M2 (PRM-01) — a file whose rules do not validate brings none", async () => {

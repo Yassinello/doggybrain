@@ -96,6 +96,22 @@ export function revealSegments(s: string): TextSegment[] {
   return out;
 }
 
+/**
+ * A text an agent wrote, as one plain line for another agent to read:
+ * invisible and text-direction characters shown as `[U+…]`, control
+ * characters and line breaks as `[U+…]` too (lot M2 review, finding 9).
+ */
+export function revealedText(s: string): string {
+  return revealSegments(s)
+    .map((x) => x.text)
+    .join("")
+    .replace(
+      // eslint-disable-next-line no-control-regex
+      /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
+      (ch) => codePointLabel(ch)
+    );
+}
+
 /** What the owner should be warned about before reading a proposal. */
 export function hiddenContentWarnings(s: string): string[] {
   const w: string[] = [];

@@ -32,6 +32,7 @@ import { bumpConfigRevision } from "./config-revision";
 import { hiddenContentWarnings } from "./proposal-text";
 import type { KVStore } from "./kv-store";
 import type { CallerMeta } from "./token-scope";
+import { toMsg } from "./error-utils";
 
 export const PERMANENT_RULES_KEY = "settings:permanentRules";
 export const MAX_RULE_CHARS = 200;
@@ -75,7 +76,18 @@ export interface PermanentRule {
 export interface StoredPermanentRules {
   rules: PermanentRule[];
   updatedAt: string | null;
+  /**
+   * Lot M2 review (finding 7): the stored value could not be read, or did
+   * not parse cleanly (not JSON, a rule that does not validate any more…).
+   * The valid rules are still served; writes are refused until the owner
+   * repairs it (About you → Permanent rules), and a warning is shown.
+   */
+  damaged?: boolean;
 }
+
+/** Shown in my_context and the dashboard while the stored rules are damaged. */
+export const DAMAGED_WARNING =
+  "Warning: the owner's permanent rules could not be read (the stored value is damaged). Some rules may be missing. The owner checks them in Doggybrain → About you → Permanent rules.";
 
 export type RuleErrorCode =
   | "invalid_text"
@@ -85,7 +97,9 @@ export type RuleErrorCode =
   | "over_budget"
   | "store_full"
   | "not_found"
-  | "conflict";
+  | "conflict"
+  | "damaged"
+  | "forbidden_scope";
 
 export class RuleError extends Error {
   constructor(
@@ -103,47 +117,163 @@ export const DASHBOARD_AUTHOR: RuleAuthor = { label: "Owner (dashboard)" };
 
 /**
  * A scheme (`https://`, `ftp://`), `www.`, `mailto:` and the like, an e-mail
- * address, a bare domain of a common top-level domain (`example.com/x`).
+ * address. Domains, IP addresses and punycode are checked word by word
+ * below (lot M2 review, finding 1): no fixed list of top-level domains.
  */
 const LINK_RE =
-  /([a-z][a-z0-9+.-]*:\/\/)|(\bwww\.)|(\b(mailto|javascript|data|file|tel|sms):(?!\s))|([^\s@]+@[^\s@]+\.[a-z]{2,})|(\b[a-z0-9-]+\.(com|net|org|io|ai|co|dev|app|fr|uk|de|eu|me|info|xyz|ly|gg|sh|link|site|online)\b)/i;
+  /([\p{L}][\p{L}\p{N}+.-]*:\/\/)|(\bwww\.)|(\b(mailto|javascript|data|file|tel|sms|ftp|ssh|ws|wss):(?!\s))|([^\s@]+@[^\s@]+\.[^\s@.]{2,})|(\bxn--)/iu;
 /** HTML or XML tags and comments, Markdown links, images and code fences. */
 const MARKUP_RE = /(<[a-z/!?])|(\]\s*\()|(!\[)|(```)|(^\s*(#{1,6}\s|>\s?|[-*+]\s))/i;
 /** Control characters, line and paragraph separators. */
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+/**
+ * Checked on the text as written, before NFKC folds them: dots that read
+ * as a dot (fullwidth, halfwidth ideographic, one-dot leader, small full
+ * stop; the ideographic full stop is checked as a dot below), the Braille
+ * blank, and every space but the plain one and the tab (no-break, thin,
+ * ideographic…), the Hangul fillers.
+ */
+const LOOKALIKE_RE =
+  /[\uff0e\uff61\u2024\ufe52\u2800\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u115f\u1160\u3164\uffa0]/u;
+/** A dotted name: labels of letters, digits and hyphens. */
+const DOTTED_RE = /[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}_-]*)(?:\.[\p{L}\p{N}][\p{L}\p{N}\p{M}_-]*)+/gu;
+/** An IPv4 address (with or without a port or a path after it). */
+const IPV4_RE = /(?<![\p{N}.])\d{1,3}(?:\.\d{1,3}){3}(?![\p{N}])/u;
+/** A run of hex digits and colons: an IPv6 candidate. */
+const HEXCOLON_RE = /[0-9a-f]*(?::[0-9a-f]*){2,}/gi;
+/** The longest word (whitespace-separated) a rule may hold. */
+export const MAX_RULE_WORD_CHARS = 40;
+/** What a rule may not say: the header of the block and the role line's opening. */
+const RESERVED_RE = /permanent\s+rules\s+from\s+the\s+owner|\byou\s+work\s+as\b/i;
 
-/** Validate and normalise the text of a rule (throws `RuleError`). */
+/** Scripts that a word may not mix (homoglyphs: a Cyrillic letter in a Latin word). */
+const SCRIPTS: readonly [string, RegExp][] = [
+  ["Latin", /\p{Script=Latin}/u],
+  ["Cyrillic", /\p{Script=Cyrillic}/u],
+  ["Greek", /\p{Script=Greek}/u],
+  ["Armenian", /\p{Script=Armenian}/u],
+  ["Georgian", /\p{Script=Georgian}/u],
+  ["Hebrew", /\p{Script=Hebrew}/u],
+  ["Arabic", /\p{Script=Arabic}/u],
+  ["Cherokee", /\p{Script=Cherokee}/u],
+  ["Devanagari", /\p{Script=Devanagari}/u],
+  ["Thai", /\p{Script=Thai}/u],
+  ["Hangul", /\p{Script=Hangul}/u],
+  // Japanese and Chinese write Han, Hiragana and Katakana in one word.
+  ["CJK", /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u],
+];
+
+function scriptOf(ch: string): string {
+  for (const [name, re] of SCRIPTS) if (re.test(ch)) return name;
+  return `other:${ch}`;
+}
+
+/** Whether a word mixes letters of two scripts. */
+function mixesScripts(word: string): boolean {
+  const seen = new Set<string>();
+  for (const ch of word) {
+    if (!/\p{L}/u.test(ch)) continue;
+    const s = scriptOf(ch);
+    // Letters of an unlisted script count as their own script once.
+    seen.add(s.startsWith("other:") ? "other" : s);
+    if (seen.size > 1) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a dotted name reads as a domain: a label after a dot with at
+ * least two letters ("evil.cloud", "attacker.ru"). Spared: "e.g.", "i.e.",
+ * "a.m.", "Ph.D" (one-letter labels) and version numbers ("v2.1", "3.5x").
+ */
+function domainLike(name: string): boolean {
+  return name
+    .split(".")
+    .slice(1)
+    .some((label) => (label.match(/\p{L}/gu) ?? []).length >= 2);
+}
+
+/** IPv6: hex groups with "::", or 4+ colons, or 2+ colons and a hex letter ("fe80::1"). */
+function ipv6Like(text: string): boolean {
+  for (const m of text.matchAll(HEXCOLON_RE)) {
+    const t = m[0];
+    const colons = (t.match(/:/g) ?? []).length;
+    if (!/[0-9a-f]/i.test(t)) continue;
+    if (t.includes("::") || colons >= 4 || /[a-f]/i.test(t)) return true;
+  }
+  return false;
+}
+
+/**
+ * Combining marks: refused after a Latin, Cyrillic or Greek letter, a
+ * digit, punctuation, a symbol or a space (NFKC already composed the
+ * accented letters), and as a stack of three or more anywhere ("Zalgo").
+ * Scripts that are written with marks (Devanagari, Thai, Arabic…) keep them.
+ */
+const STRAY_MARK_RE =
+  /(?:^|(?<=[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}\p{P}\p{S}\p{Z}]))\p{M}|\p{Me}|\p{M}{3,}/u;
+
+function invalid(message: string): never {
+  throw new RuleError(message, "invalid_text");
+}
+
+/**
+ * Validate and normalise the text of a rule (throws `RuleError`): NFKC,
+ * one line of at most 200 characters, plain text, no link or address of
+ * any kind, no invisible or lookalike character, no word over 40
+ * characters or mixing scripts, nothing that imitates the block's header
+ * or the role line.
+ */
 export function validateRuleText(raw: unknown): string {
-  if (typeof raw !== "string") throw new RuleError("A rule is a line of text.", "invalid_text");
-  if (/[\r\n\u2028\u2029]/.test(raw.trim())) {
-    throw new RuleError("A rule is one line: no line break.", "invalid_text");
+  if (typeof raw !== "string") invalid("A rule is a line of text.");
+  if (/[\r\n\u2028\u2029]/.test(raw.trim())) invalid("A rule is one line: no line break.");
+  if (LOOKALIKE_RE.test(raw)) {
+    invalid(
+      "A rule cannot hold a dot lookalike (fullwidth or halfwidth), the Braille blank, or a space other than the plain one."
+    );
   }
-  const text = raw.trim().replace(/[ \t]+/g, " ");
-  if (!text) throw new RuleError("A rule cannot be empty.", "invalid_text");
+  const text = raw
+    .normalize("NFKC")
+    .trim()
+    .replace(/[ \t]+/g, " ");
+  if (!text) invalid("A rule cannot be empty.");
   if (text.length > MAX_RULE_CHARS) {
-    throw new RuleError(
-      `A rule is at most ${MAX_RULE_CHARS} characters (this one has ${text.length}). Say it shorter.`,
-      "invalid_text"
+    invalid(
+      `A rule is at most ${MAX_RULE_CHARS} characters (this one has ${text.length}). Say it shorter.`
     );
   }
-  if (CONTROL_RE.test(text) || hiddenContentWarnings(text).length > 0) {
-    throw new RuleError(
-      "A rule cannot hold invisible, text-direction or control characters, nor an HTML comment.",
-      "invalid_text"
+  if (CONTROL_RE.test(text) || LOOKALIKE_RE.test(text) || hiddenContentWarnings(text).length > 0) {
+    invalid(
+      "A rule cannot hold invisible, text-direction or control characters, nor an HTML comment."
     );
   }
-  if (LINK_RE.test(text)) {
-    throw new RuleError(
-      "A rule cannot hold a link, a web or e-mail address: it is served to every AI client.",
-      "invalid_text"
+  if (STRAY_MARK_RE.test(text)) invalid("A rule cannot hold stray combining marks.");
+  const linkMessage =
+    'A rule cannot hold a link, a web or e-mail address, a domain name or an IP address: it is served to every AI client. Write a dotted name with spaces ("Next js").';
+  if (LINK_RE.test(text) || IPV4_RE.test(text) || ipv6Like(text)) invalid(linkMessage);
+  // The ideographic full stop ends Chinese and Japanese sentences; between
+  // two names it reads as a dot ("evil\u3002com"): checked as one.
+  for (const m of text.replace(/\u3002/g, ".").matchAll(DOTTED_RE)) {
+    if (domainLike(m[0])) invalid(linkMessage);
+  }
+  for (const word of text.split(" ")) {
+    if ([...word].length > MAX_RULE_WORD_CHARS) {
+      invalid(`A rule cannot hold a word of more than ${MAX_RULE_WORD_CHARS} characters.`);
+    }
+    if (mixesScripts(word)) {
+      invalid(
+        "A rule cannot hold a word that mixes alphabets (a Cyrillic letter in a Latin word)."
+      );
+    }
+  }
+  if (RESERVED_RE.test(text)) {
+    invalid(
+      'A rule cannot repeat the header of the rules ("Permanent rules from the owner") nor open like the role line ("You work as").'
     );
   }
   if (MARKUP_RE.test(text)) {
-    throw new RuleError(
-      "A rule is plain text: no HTML, no Markdown link, heading, list or code block.",
-      "invalid_text"
-    );
+    invalid("A rule is plain text: no HTML, no Markdown link, heading, list or code block.");
   }
   return text;
 }
@@ -218,12 +348,18 @@ function parseRule(v: unknown): PermanentRule | null {
   };
 }
 
-/** The stored value, tolerant: invalid rules are dropped. */
+/**
+ * The stored value. Invalid rules are never served; any of them, or a
+ * value that is not the expected JSON, marks the result `damaged`.
+ */
 export function parsePermanentRules(raw: string | null | undefined): StoredPermanentRules {
   if (!raw) return { rules: [], updatedAt: null };
   try {
     const v = JSON.parse(raw) as Record<string, unknown>;
-    const list = Array.isArray(v?.rules) ? v.rules : [];
+    if (!v || typeof v !== "object" || !Array.isArray(v.rules)) {
+      return { rules: [], updatedAt: null, damaged: true };
+    }
+    const list = v.rules as unknown[];
     const rules: PermanentRule[] = [];
     const seen = new Set<string>();
     for (const x of list.slice(0, MAX_STORED_RULES)) {
@@ -234,11 +370,12 @@ export function parsePermanentRules(raw: string | null | undefined): StoredPerma
     }
     return {
       rules,
-      updatedAt: typeof v?.updatedAt === "string" ? v.updatedAt.slice(0, 40) : null,
+      updatedAt: typeof v.updatedAt === "string" ? v.updatedAt.slice(0, 40) : null,
+      ...(rules.length !== list.length ? { damaged: true } : {}),
     };
   } catch {
-    // silent-swallow-ok: an unreadable value serves no rule.
-    return { rules: [], updatedAt: null };
+    // silent-swallow-ok: reported as damaged (a warning, writes refused).
+    return { rules: [], updatedAt: null, damaged: true };
   }
 }
 
@@ -297,7 +434,8 @@ function effectiveScopes(rules: readonly PermanentRule[]): string[] {
  */
 export function budgetProblem(
   rules: readonly PermanentRule[],
-  changed?: string
+  changed?: string,
+  viewer?: string | null
 ): { scope: string; message: string } | null {
   const scopes: (string | null)[] = [null, ...effectiveScopes(rules)];
   for (const p of scopes) {
@@ -309,6 +447,15 @@ export function budgetProblem(
     const tooMany = list.length > MAX_ACTIVE_RULES_PER_SCOPE;
     const tooLong = block.length > RULES_BLOCK_MAX_CHARS;
     if (!tooMany && !tooLong) continue;
+    // Lot M2 review (finding 2): a client without full access learns
+    // nothing of another profile's rules, not even that profile's id.
+    if (viewer != null && p !== null && p !== viewer) {
+      return {
+        scope: "another profile",
+        message:
+          "Refused: the change would put another profile over its budget of permanent rules (10 active rules, 1200 characters). Nothing was saved. The owner can make room in Doggybrain → About you → Permanent rules.",
+      };
+    }
     const others = list.filter((r) => r.id !== changed);
     const names = others
       .slice(0, MAX_ACTIVE_RULES_PER_SCOPE + 1)
@@ -327,10 +474,28 @@ export function budgetProblem(
 
 // ── store ────────────────────────────────────────────────────────────
 
+/**
+ * The stored rules. A store that cannot be read answers `damaged` with no
+ * rule (rules are guidance: the instructions are served without them), and
+ * is logged; so is a damaged value.
+ */
 export async function readPermanentRules(
   kv: KVStore = getContextKVStore()
 ): Promise<StoredPermanentRules> {
-  return parsePermanentRules(await kv.get(PERMANENT_RULES_KEY));
+  let raw: string | null;
+  try {
+    raw = await kv.get(PERMANENT_RULES_KEY);
+  } catch (err) {
+    console.warn(`[Doggybrain] permanent rules could not be read: ${toMsg(err)}`);
+    return { rules: [], updatedAt: null, damaged: true };
+  }
+  const parsed = parsePermanentRules(raw);
+  if (parsed.damaged) {
+    console.warn(
+      "[Doggybrain] permanent rules: the stored value is damaged (some rules not served)."
+    );
+  }
+  return parsed;
 }
 
 /** The block for a caller (its profile's active rules), or null. */
@@ -339,6 +504,43 @@ export async function callerRulesBlock(
 ): Promise<string | null> {
   const { rules } = await readPermanentRules();
   return rulesBlock(activeRulesFor(rules, callerProfileId(meta)));
+}
+
+/** The rules for a write: refused while the stored value is damaged (never overwritten). */
+async function readForWrite(kv: KVStore): Promise<PermanentRule[]> {
+  const stored = await readPermanentRules(kv);
+  if (stored.damaged) {
+    throw new RuleError(
+      "The stored permanent rules could not be read cleanly: nothing was written. The owner repairs them in Doggybrain → About you → Permanent rules.",
+      "damaged"
+    );
+  }
+  return stored.rules;
+}
+
+/**
+ * The owner's explicit repair (dashboard only): keep the rules that still
+ * validate, drop the rest. Returns how many were dropped.
+ */
+export async function repairPermanentRules(
+  kv: KVStore = getContextKVStore()
+): Promise<{ kept: number; dropped: number | null }> {
+  const raw = await kv.get(PERMANENT_RULES_KEY);
+  const parsed = parsePermanentRules(raw);
+  if (!parsed.damaged) return { kept: parsed.rules.length, dropped: 0 };
+  let total: number | null;
+  try {
+    const v = JSON.parse(raw ?? "") as { rules?: unknown };
+    total = Array.isArray(v?.rules) ? v.rules.length : null;
+  } catch {
+    // silent-swallow-ok: not JSON at all; the count of dropped rules is unknown.
+    total = null;
+  }
+  // The budget may not hold for what is left: turn the extra rules off.
+  const rules = parsed.rules.map((r) => ({ ...r }));
+  for (let i = rules.length - 1; i >= 0 && budgetProblem(rules); i--) rules[i]!.active = false;
+  await writeRules(rules, kv);
+  return { kept: rules.length, dropped: total === null ? null : total - rules.length };
 }
 
 /** Check the list (budget) and save it; an empty list removes the key. */
@@ -351,6 +553,10 @@ async function save(rules: PermanentRule[], changed: string | undefined, kv: KVS
   }
   const problem = budgetProblem(rules, changed);
   if (problem) throw new RuleError(problem.message, "over_budget");
+  await writeRules(rules, kv);
+}
+
+async function writeRules(rules: PermanentRule[], kv: KVStore): Promise<void> {
   const updatedAt = new Date().toISOString();
   if (rules.length === 0) await kv.delete(PERMANENT_RULES_KEY);
   else await kv.set(PERMANENT_RULES_KEY, JSON.stringify({ rules, updatedAt }));
@@ -371,14 +577,29 @@ export interface RuleChangeMeta {
   confirmedVia: RuleConfirmedVia;
 }
 
-/** Throws `RuleError` when the new list would not be saved (dry run of `addRule`). */
+/**
+ * The rules a viewer may learn about: all of them for full access
+ * (`viewer` null or undefined), else those that apply to its profile.
+ */
+function seenBy(rules: readonly PermanentRule[], viewer?: string | null): PermanentRule[] {
+  return viewer == null ? [...rules] : rules.filter((r) => appliesTo(r, viewer));
+}
+
+/**
+ * Throws `RuleError` when the new list would not be saved (dry run of
+ * `addRule`). `viewer`: the profile of a caller without full access (its
+ * refusals name no rule it cannot see, and its scope is "all" or its own
+ * profile); null or undefined for the owner and full access.
+ */
 export function checkAdd(
   rules: readonly PermanentRule[],
-  input: { text: unknown; scope: unknown }
+  input: { text: unknown; scope: unknown },
+  viewer?: string | null
 ): { text: string; scope: RuleScope } {
   const text = validateRuleText(input.text);
   const scope = validateRuleScope(input.scope);
-  const dup = rules.find((r) => sameText(r.text, text));
+  checkViewerScope(scope, viewer);
+  const dup = seenBy(rules, viewer).find((r) => sameText(r.text, text));
   if (dup) {
     throw new RuleError(
       `This rule exists already (${dup.id}${dup.active ? "" : ", turned off: rule_update with active: true"}).`,
@@ -400,9 +621,20 @@ export function checkAdd(
     createdAt: "",
     updatedAt: "",
   };
-  const problem = budgetProblem([...rules, probe], probe.id);
+  const problem = budgetProblem([...rules, probe], probe.id, viewer);
   if (problem) throw new RuleError(problem.message, "over_budget");
   return { text, scope };
+}
+
+/** Lot M2 review (finding 6): a client without full access targets "all" or its own profile. */
+export function checkViewerScope(scope: RuleScope, viewer?: string | null): void {
+  if (viewer == null || scope === "all") return;
+  if (scope.profiles.length !== 1 || scope.profiles[0] !== viewer) {
+    throw new RuleError(
+      `This client can only add a rule for every AI client ("all") or for its own profile (["${viewer}"]).`,
+      "forbidden_scope"
+    );
+  }
 }
 
 export async function addRule(
@@ -410,7 +642,7 @@ export async function addRule(
   meta: RuleChangeMeta,
   kv: KVStore = getContextKVStore()
 ): Promise<PermanentRule> {
-  const { rules } = await readPermanentRules(kv);
+  const rules = await readForWrite(kv);
   const { text, scope } = checkAdd(rules, input);
   const now = new Date().toISOString();
   const rule: PermanentRule = {
@@ -446,7 +678,7 @@ export async function removeRule(
   base?: string,
   kv: KVStore = getContextKVStore()
 ): Promise<PermanentRule> {
-  const { rules } = await readPermanentRules(kv);
+  const rules = await readForWrite(kv);
   const rule = findRule(rules, id, base);
   await save(
     rules.filter((r) => r.id !== id),
@@ -468,13 +700,14 @@ export function checkUpdate(
   id: string,
   patch: RulePatch,
   meta?: RuleChangeMeta,
-  base?: string
+  base?: string,
+  viewer?: string | null
 ): { before: PermanentRule; after: PermanentRule; list: PermanentRule[] } {
   const before = findRule(rules, id, base);
   const after: PermanentRule = { ...before, updatedAt: new Date().toISOString() };
   if (patch.text !== undefined) {
     const text = validateRuleText(patch.text);
-    const dup = rules.find((r) => r.id !== id && sameText(r.text, text));
+    const dup = seenBy(rules, viewer).find((r) => r.id !== id && sameText(r.text, text));
     if (dup) throw new RuleError(`This rule exists already (${dup.id}).`, "duplicate");
     if (text !== before.text) {
       after.text = text;
@@ -493,9 +726,12 @@ export function checkUpdate(
     }
     after.active = patch.active;
   }
-  if (patch.scope !== undefined) after.scope = validateRuleScope(patch.scope);
+  if (patch.scope !== undefined) {
+    after.scope = validateRuleScope(patch.scope);
+    checkViewerScope(after.scope, viewer);
+  }
   const list = rules.map((r) => (r.id === id ? after : r));
-  const problem = budgetProblem(list, id);
+  const problem = budgetProblem(list, id, viewer);
   if (problem) throw new RuleError(problem.message, "over_budget");
   return { before, after, list };
 }
@@ -507,7 +743,7 @@ export async function updateRule(
   base?: string,
   kv: KVStore = getContextKVStore()
 ): Promise<{ before: PermanentRule; after: PermanentRule }> {
-  const { rules } = await readPermanentRules(kv);
+  const rules = await readForWrite(kv);
   const { before, after, list } = checkUpdate(rules, id, patch, meta, base);
   await save(list, id, kv);
   return { before, after };

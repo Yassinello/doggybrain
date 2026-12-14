@@ -5,6 +5,8 @@
  * GET    → `{ ok, rules, profiles: [{ id, name }], limits }`.
  * POST   → `{ text, scope }`: adds a rule written by the owner
  *          (`confirmedVia: "dashboard"`); answers as GET.
+ *          `{ repair: true }`: keeps the rules that still validate when
+ *          the stored value is damaged (GET says so with `warning`).
  * PATCH  → `{ id, text?, active?, scope? }`: rewords, turns on or off,
  *          changes who it applies to; answers as GET.
  * DELETE → `?id=rul_…`: removes it; answers as GET.
@@ -24,6 +26,7 @@ import {
 } from "@/core/pipeline";
 import { errorResponse } from "@/core/error-response";
 import {
+  DAMAGED_WARNING,
   DASHBOARD_AUTHOR,
   MAX_ACTIVE_RULES_PER_SCOPE,
   MAX_RULE_CHARS,
@@ -32,6 +35,7 @@ import {
   addRule,
   readPermanentRules,
   removeRule,
+  repairPermanentRules,
   updateRule,
   validateRuleScope,
 } from "@/core/permanent-rules";
@@ -54,12 +58,14 @@ async function profileList(): Promise<{ id: string; name: string }[]> {
 }
 
 async function state(): Promise<Response> {
-  const [{ rules }, profiles] = await Promise.all([readPermanentRules(), profileList()]);
+  const [{ rules, damaged }, profiles] = await Promise.all([readPermanentRules(), profileList()]);
   return Response.json(
     {
       ok: true,
       rules,
       profiles,
+      // Lot M2 review (finding 7): writes are refused until the owner repairs.
+      ...(damaged ? { warning: DAMAGED_WARNING, damaged: true } : {}),
       limits: {
         maxChars: MAX_RULE_CHARS,
         maxActive: MAX_ACTIVE_RULES_PER_SCOPE,
@@ -116,6 +122,8 @@ async function getHandler(): Promise<Response> {
 async function postHandler(ctx: PipelineContext): Promise<Response> {
   const b = await body(ctx);
   if (!b) return badBody();
+  // The owner's explicit repair of a damaged store: keep the valid rules.
+  if (b.repair === true) return run(() => repairPermanentRules());
   return run(async () => {
     await checkScope(b.scope ?? "all");
     await addRule(

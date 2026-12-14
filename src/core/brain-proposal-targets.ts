@@ -476,7 +476,24 @@ async function currentRule(p: RuleProposal): Promise<CurrentTarget> {
   });
 }
 
+/**
+ * Apply an accepted rule proposal. A refusal is re-thrown with the
+ * content-free message of its code (lot M2 review, finding 2): it is
+ * stored with a confirmation request when a client decided the proposal
+ * (brain_proposals_decide), and must name no rule the client cannot see.
+ */
 async function applyRule(p: RuleProposal, edited: string | null): Promise<string> {
+  const { RuleError } = await import("./permanent-rules");
+  const { ruleErrorMessage } = await import("./permanent-rule-items");
+  try {
+    return await applyRuleUnchecked(p, edited);
+  } catch (err) {
+    if (err instanceof RuleError) throw new RuleError(ruleErrorMessage(err.code), err.code);
+    throw err;
+  }
+}
+
+async function applyRuleUnchecked(p: RuleProposal, edited: string | null): Promise<string> {
   const { addRule, removeRule, updateRule } = await import("./permanent-rules");
   const meta = {
     author: { deviceId: p.author.deviceId, label: p.author.label },

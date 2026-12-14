@@ -28,6 +28,9 @@ interface Rule {
 
 interface RulesState {
   rules: Rule[];
+  /** Lot M2 review (finding 7): the stored rules could not be read cleanly. */
+  warning?: string;
+  damaged?: boolean;
   profiles: { id: string; name: string }[];
   limits: { maxChars: number; maxActive: number; blockChars: number };
 }
@@ -204,6 +207,30 @@ export function PermanentRulesSection() {
         !error && <p className="text-sm text-text-muted">Loading…</p>
       ) : (
         <>
+          {data.warning && (
+            <div
+              className="rounded-lg border border-orange/40 bg-orange-bg p-3 space-y-2"
+              role="alert"
+              data-testid="permanent-rules-damaged"
+            >
+              <p className="text-sm text-text break-words">
+                Permanent rules could not be read: the stored list is damaged. AI clients get only
+                the rules below, and no rule can be changed until you repair it. Repairing keeps the
+                rules below and drops what could not be read.
+              </p>
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy}
+                onClick={() =>
+                  // fire-and-forget OK: send() reports its own errors in the section
+                  void send("POST", { repair: true }, "Permanent rules repaired.")
+                }
+              >
+                Repair the list
+              </button>
+            </div>
+          )}
           {data.rules.length === 0 ? (
             <p className="text-sm text-text-muted">No permanent rules yet.</p>
           ) : (

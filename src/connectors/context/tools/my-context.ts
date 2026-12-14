@@ -15,7 +15,13 @@ import {
   profileExists,
   saveProfile,
 } from "@/core/profiles";
-import { callerRulesBlock } from "@/core/permanent-rules";
+import {
+  DAMAGED_WARNING,
+  activeRulesFor,
+  callerProfileId,
+  readPermanentRules,
+  rulesBlock,
+} from "@/core/permanent-rules";
 import { proposeProfileChange, sourceField } from "./proposals";
 
 /**
@@ -148,7 +154,10 @@ export async function handleMyContext(): Promise<ToolResult> {
  * Without any, the result is exactly what it was.
  */
 async function withPermanentRules(result: ToolResult): Promise<ToolResult> {
-  const block = await callerRulesBlock(getCallerMeta());
+  // Lot M2 review (finding 7): a damaged store is said, never silently empty.
+  const stored = await readPermanentRules();
+  const rules = rulesBlock(activeRulesFor(stored.rules, callerProfileId(getCallerMeta())));
+  const block = [stored.damaged ? DAMAGED_WARNING : null, rules].filter(Boolean).join("\n");
   if (!block) return result;
   const [first, ...rest] = result.content;
   if (first?.type !== "text") {

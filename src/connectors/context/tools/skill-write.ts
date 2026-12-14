@@ -559,16 +559,23 @@ function shownProposalText(
 }
 
 /** The write tool whose rules a decision on each kind of proposal follows. */
-const WRITE_TOOL_OF: Record<
-  "skill" | "fact" | "profile" | "rule",
-  { name: string; connectorId: string }
-> = {
+const WRITE_TOOL_OF: Record<"skill" | "fact" | "profile", { name: string; connectorId: string }> = {
   skill: { name: "skill_save", connectorId: "context" },
-  // Lot M2: every rule proposal (add, remove, update) follows the rules of rule_add.
-  rule: { name: "rule_add", connectorId: "context" },
   fact: { name: "memory_remember", connectorId: "memory" },
   profile: { name: "my_context_update", connectorId: "context" },
 };
+
+/**
+ * The write tool a decision follows: by type, and for a rule by its action
+ * (rule_add, rule_remove or rule_update; lot M2 review, finding 4).
+ */
+function writeToolOf(p: NonNullable<Awaited<ReturnType<typeof getProposalEntry>>>["proposal"]): {
+  name: string;
+  connectorId: string;
+} {
+  if (p.type === "rule") return { name: `rule_${p.target.action}`, connectorId: "context" };
+  return WRITE_TOOL_OF[p.type];
+}
 
 /**
  * Why the deciding client may not decide this proposal itself, or null.
@@ -580,7 +587,7 @@ async function decisionRefusal(
   p: NonNullable<Awaited<ReturnType<typeof getProposalEntry>>>["proposal"]
 ): Promise<{ code: string; message: string } | null> {
   const meta = getCallerMeta();
-  const tool = WRITE_TOOL_OF[p.type];
+  const tool = writeToolOf(p);
   if (meta) {
     if (shouldPropose(tool.name, meta)) {
       return {

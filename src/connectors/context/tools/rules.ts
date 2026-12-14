@@ -15,6 +15,7 @@ import {
 import { ruleDigest } from "@/core/brain-proposal-targets";
 import { requestConfirmation } from "@/core/confirmations";
 import {
+  DAMAGED_WARNING,
   MAX_RULE_CHARS,
   MAX_SCOPE_PROFILES,
   RuleError,
@@ -29,6 +30,7 @@ import {
   type RuleScope,
 } from "@/core/permanent-rules";
 import { scopeArg } from "@/core/permanent-rule-items";
+import { revealedText } from "@/core/proposal-text";
 import { callerAuthor, sourceField } from "./proposals";
 
 /**
@@ -69,12 +71,36 @@ function seesAll(): boolean {
   return !meta || meta.access === "full";
 }
 
+/** The profile of a caller without full access (its view of the rules), else null. */
+function viewer(): string | null {
+  return seesAll() ? null : callerProfileId(getCallerMeta());
+}
+
 /** The rules this client may see and change. */
-async function visibleRules(): Promise<{ all: PermanentRule[]; visible: PermanentRule[] }> {
-  const { rules } = await readPermanentRules();
-  if (seesAll()) return { all: rules, visible: rules };
-  const profile = callerProfileId(getCallerMeta());
-  return { all: rules, visible: rules.filter((r) => appliesTo(r, profile)) };
+async function visibleRules(): Promise<{
+  all: PermanentRule[];
+  visible: PermanentRule[];
+  damaged: boolean;
+}> {
+  const { rules, damaged } = await readPermanentRules();
+  const v = viewer();
+  return {
+    all: rules,
+    visible: v === null ? rules : rules.filter((r) => appliesTo(r, v)),
+    damaged: damaged === true,
+  };
+}
+
+/** Before asking anything: a damaged store is never written (finding 7). */
+async function writableRules(): Promise<{ all: PermanentRule[]; visible: PermanentRule[] }> {
+  const r = await visibleRules();
+  if (r.damaged) {
+    throw new RuleError(
+      "The stored permanent rules could not be read cleanly: nothing was asked. The owner repairs them in Doggybrain → About you → Permanent rules.",
+      "damaged"
+    );
+  }
+  return r;
 }
 
 function ruleView(r: PermanentRule) {
@@ -83,8 +109,9 @@ function ruleView(r: PermanentRule) {
     text: r.text,
     scope: scopeArg(r.scope),
     active: r.active,
-    author: r.author.label,
-    ...(r.source ? { source: r.source } : {}),
+    // Written by an AI client: hidden characters shown (finding 9).
+    author: revealedText(r.author.label),
+    ...(r.source ? { source: revealedText(r.source) } : {}),
     ...(r.confirmedVia ? { confirmed_via: r.confirmedVia } : {}),
     updated_at: r.updatedAt,
   };
@@ -95,7 +122,7 @@ function ruleView(r: PermanentRule) {
 export const ruleListSchema = {};
 
 export async function handleRuleList(): Promise<ToolResult> {
-  const { visible } = await visibleRules();
+  const { visible, damaged } = await visibleRules();
   const profile = callerProfileId(getCallerMeta());
   const active = activeRulesFor(visible, profile);
   if (visible.length === 0) {
@@ -103,17 +130,22 @@ export async function handleRuleList(): Promise<ToolResult> {
       content: [
         {
           type: "text",
-          text: 'No permanent rules yet. When the user gives a standing instruction for every task ("never use em dashes"), add it with rule_add.',
+          text: `${damaged ? `${DAMAGED_WARNING}\n` : ""}No permanent rules yet. When the user gives a standing instruction for every task ("never use em dashes"), add it with rule_add.`,
         },
       ],
-      structuredContent: { rules: [], active_for_this_client: 0 },
+      structuredContent: {
+        rules: [],
+        active_for_this_client: 0,
+        ...(damaged ? { warning: DAMAGED_WARNING } : {}),
+      },
     };
   }
   const lines = [
+    ...(damaged ? [DAMAGED_WARNING] : []),
     `Permanent rules (${active.length} active for this client):`,
     ...visible.map(
       (r) =>
-        `- ${r.id} · ${r.active ? "on" : "off"} · ${scopeText(r.scope)} · ${JSON.stringify(r.text)} · by ${r.author.label}${r.confirmedVia ? ` (${r.confirmedVia})` : ""}`
+        `- ${r.id} · ${r.active ? "on" : "off"} · ${scopeText(r.scope)} · ${JSON.stringify(r.text)} · by ${JSON.stringify(revealedText(r.author.label))}${r.confirmedVia ? ` (${r.confirmedVia})` : ""}`
     ),
   ];
   return {
@@ -121,6 +153,7 @@ export async function handleRuleList(): Promise<ToolResult> {
     structuredContent: {
       rules: visible.map(ruleView),
       active_for_this_client: active.length,
+      ...(damaged ? { warning: DAMAGED_WARNING } : {}),
     },
   };
 }
@@ -176,7 +209,7 @@ const scopeField = z
   .union([z.literal("all"), z.array(z.string().max(64)).min(1).max(MAX_SCOPE_PROFILES)])
   .optional()
   .describe(
-    'Who the rule applies to: "all" (default, every AI client) or a list of profile ids (as kebab_config get lists them).'
+    'Who the rule applies to: "all" (default, every AI client) or a list of profile ids (as kebab_config get lists them). A client without full access can only name its own profile.'
   );
 
 export const ruleAddSchema = {
@@ -210,9 +243,12 @@ export async function handleRuleAdd(args: {
   source: string;
 }): Promise<ToolResult> {
   try {
-    const { all } = await visibleRules();
-    const { text, scope } = checkAdd(all, { text: args.text, scope: args.scope ?? "all" });
-    await checkScopeProfiles(scope);
+    const { all } = await writableRules();
+    const v = viewer();
+    const { text, scope } = checkAdd(all, { text: args.text, scope: args.scope ?? "all" }, v);
+    // A client without full access names "all" or its own profile only
+    // (checked above): no other profile id is confirmed or denied to it.
+    if (v === null) await checkScopeProfiles(scope);
     if (shouldPropose("rule_add", getCallerMeta())) {
       return proposeRule({
         action: "add",
@@ -241,7 +277,7 @@ const idField = z.string().max(32).describe("The rule id (rul_…), as rule_list
 export const ruleRemoveSchema = { id: idField, source: sourceField };
 
 async function visibleRule(id: string): Promise<{ rule: PermanentRule; all: PermanentRule[] }> {
-  const { all, visible } = await visibleRules();
+  const { all, visible } = await writableRules();
   const rule = visible.find((r) => r.id === id);
   if (!rule) throw new RuleError(`No permanent rule "${id}" for this client.`, "not_found");
   return { rule, all };
@@ -296,10 +332,17 @@ export async function handleRuleUpdate(args: {
   }
   try {
     const { rule, all } = await visibleRule(args.id);
-    const { after } = checkUpdate(all, rule.id, {
-      ...(args.text !== undefined ? { text: args.text } : {}),
-      ...(args.active !== undefined ? { active: args.active } : {}),
-    });
+    const { after } = checkUpdate(
+      all,
+      rule.id,
+      {
+        ...(args.text !== undefined ? { text: args.text } : {}),
+        ...(args.active !== undefined ? { active: args.active } : {}),
+      },
+      undefined,
+      undefined,
+      viewer()
+    );
     const reworded = after.text !== rule.text;
     const toggled = after.active !== rule.active;
     if (!reworded && !toggled) {

@@ -26,7 +26,7 @@ function state(rules: unknown[] = []) {
 
 const RULE = {
   id: "rul_0123456789ab",
-  text: "Never use the em dash​ character.",
+  text: "Never use the em dash\u200b character.",
   scope: { profiles: ["writer"] },
   active: true,
   author: { label: "Claude Desktop" },
@@ -101,7 +101,7 @@ describe("About you → Permanent rules", () => {
     expect(item).toHaveTextContent("confirmed by you in the AI client");
     expect(item).toHaveTextContent("the owner said so in the chat");
     // The zero-width space is made visible, not passed through silently.
-    expect(item.textContent).not.toContain("em dash​ character");
+    expect(item.textContent).not.toContain("em dash\u200b character");
 
     fireEvent.click(within(item).getByRole("button", { name: "Apply to every client" }));
     await waitFor(() =>
@@ -147,5 +147,23 @@ describe("About you → Permanent rules", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add rule" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/10 rules are already active/);
     expect(screen.getByLabelText("New rule")).toHaveValue("One more rule.");
+  });
+
+  it("lot M2 review (finding 7): a damaged list is said, and repaired only on the owner's click", async () => {
+    let damaged = true;
+    const calls = stub((c) => {
+      if (c.method === "POST" && c.body?.repair === true) damaged = false;
+      return json({
+        ...state([{ ...RULE, scope: "all", source: undefined }]),
+        ...(damaged ? { damaged: true, warning: "permanent rules could not be read" } : {}),
+      });
+    });
+    render(<PermanentRulesSection />);
+    const box = await screen.findByTestId("permanent-rules-damaged");
+    expect(box).toHaveTextContent(/could not be read/);
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+    fireEvent.click(within(box).getByRole("button", { name: "Repair the list" }));
+    await waitFor(() => expect(screen.queryByTestId("permanent-rules-damaged")).toBeNull());
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ repair: true });
   });
 });

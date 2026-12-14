@@ -11,6 +11,8 @@ import path from "node:path";
 import { resetKVStoreCache } from "@/core/kv-store";
 import {
   LEFT_OUT_NOTE,
+  SAFETY_BLOCK,
+  SAFETY_LINES,
   MAX_SERVER_INSTRUCTIONS_CHARS,
   assembleServerInstructions,
   type InstructionPart,
@@ -181,5 +183,42 @@ describe("PRM-03 / PRM-04 — the instructions", () => {
     expect(text).toContain(block);
     expect(text).not.toContain("[context]");
     expect(text).not.toContain("[house]");
+  });
+});
+
+describe("Lot M2 review — finding 5: a safety floor under the cap", () => {
+  const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+  // The longest role line: an owner name and a profile name at their
+  // limits, a role of 80 characters.
+  const owner = "O".repeat(100);
+  const MAX_ROLE = `You work as ${owner}'s ${"r".repeat(80)}. ${owner} calls this role "${"n".repeat(60)}".`;
+  // The largest rules block: 10 rules, 1 200 characters.
+  const MAX_RULES = rulesBlock(
+    Array.from({ length: 10 }, (_, i) => rule(i, `${i} ${"word ".repeat(22)}end.`.slice(0, 111)))
+  )!;
+
+  it("the context block cut: the safety lines are pinned right after the rules, once", () => {
+    expect(MAX_RULES.length).toBeLessThanOrEqual(1200);
+    const text = assembleServerInstructions({
+      roleLine: MAX_ROLE,
+      rulesBlock: MAX_RULES,
+      parts: [
+        { id: "context", text: `${CONTEXT_INSTRUCTIONS}\n${"c".repeat(3000)}` },
+        { id: "house", text: HOUSE_INSTRUCTIONS },
+      ],
+    })!;
+    expect(text.length).toBeLessThanOrEqual(MAX_SERVER_INSTRUCTIONS_CHARS);
+    expect(text.startsWith(`${MAX_ROLE}\n\n${MAX_RULES}\n\n${SAFETY_BLOCK}`)).toBe(true);
+    for (const line of SAFETY_LINES) expect(count(text, line)).toBe(1);
+  });
+
+  it("the context block kept: the safety lines are in it, never twice", () => {
+    const text = assembleServerInstructions({
+      roleLine: MAX_ROLE,
+      rulesBlock: MAX_RULES,
+      parts: [{ id: "context", text: CONTEXT_INSTRUCTIONS }],
+    })!;
+    expect(text).toBe([MAX_ROLE, MAX_RULES, CONTEXT_INSTRUCTIONS].join("\n\n"));
+    for (const line of SAFETY_LINES) expect(count(text, line)).toBe(1);
   });
 });

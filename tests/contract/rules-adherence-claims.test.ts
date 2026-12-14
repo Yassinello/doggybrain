@@ -18,6 +18,10 @@ const CLAIMS: readonly RegExp[] = [
   /\btoutes\s+tes\s+IA\s+(le\s+|la\s+|s'en\s+)?(retien|souvien|appliqu|suiv)/i,
   /\b(correct|fix|teach|tell|say)\w*\s+(it\s+|them\s+)?(only\s+)?once\b[^.\n]{0,80}\b(every|all|each)\s+(of\s+your\s+)?AIs?\b/i,
   /\b(every|all|each)\s+(of\s+your\s+)?AIs?(\s+clients?)?\s+(will\s+)?(remembers?|follows?|obeys?|applies|does\s+it\s+your\s+way)\b/i,
+  // Lot M2 review (finding 8): "Say it once in Claude, ChatGPT knows it",
+  // "Tell one client something, and the next one knows it".
+  /\b(say|tell|teach)\w*\s+(it\s+)?once\b[^.\n]{0,60}\b(knows?|remembers?)\b/i,
+  /\bthe\s+next\s+one\s+(already\s+)?(knows|remembers)\b/i,
 ];
 
 function files(dir: string, out: string[] = []): string[] {
@@ -29,12 +33,23 @@ function files(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/**
+ * The product copy a reader takes as a promise: the landing page, the
+ * onboarding, How it works, the dashboard, the docs and the README.
+ *
+ * Not scanned: app/manifesto. It is the owner's approved text, and its
+ * "Teach him once. Take him everywhere." is about carrying your brain
+ * from one AI to another (portability), not about a rule being followed.
+ */
 function scanned(): string[] {
   return [
     ...files(join(ROOT, "app", "landing")),
     ...files(join(ROOT, "app", "welcome")),
+    ...files(join(ROOT, "app", "how-it-works")),
+    ...files(join(ROOT, "app", "config")),
+    ...files(join(ROOT, "content", "docs")),
     join(ROOT, "README.md"),
-  ];
+  ].filter((f) => !relative(ROOT, f).startsWith(join("app", "manifesto")));
 }
 
 /** The data rows of the "## Results" table of docs/RULES-ADHERENCE.md. */
@@ -70,6 +85,10 @@ describe("PRM-07 — no 'correct once, every AI remembers' before the measure", 
     expect(hit("Teach it once, every AI does it your way.")).toBe(true);
     expect(hit("Every AI client follows your rules.")).toBe(true);
     expect(hit("Every AI reads the same page.")).toBe(false);
+    expect(hit("Say it once in Claude, ChatGPT knows it.")).toBe(true);
+    expect(hit("Tell one client something, and the next one knows it.")).toBe(true);
+    expect(hit("Tell one client something, and the next one can look it up.")).toBe(false);
+    expect(hit("Write it once, so you never repeat it.")).toBe(false);
     expect(hit("Your skills, written once, ready in every AI.")).toBe(false);
   });
 

@@ -15,6 +15,7 @@ import {
   removeRule,
   updateRule,
   type RuleConfirmedVia,
+  type RuleErrorCode,
   type RuleScope,
 } from "./permanent-rules";
 
@@ -38,23 +39,42 @@ function viaOf(ctx: ItemApplyContext): RuleConfirmedVia {
   return ctx.via === "link" ? "link" : "client";
 }
 
-/** Outcome of a refused item: ids and limits only, never a rule's text (it is stored). */
+/**
+ * What a refused rule change says, by its code: ids and limits only, never
+ * a rule's text nor another profile's id (the message is stored with the
+ * confirmation request; lot M2 review, finding 2).
+ */
+export function ruleErrorMessage(code: RuleErrorCode | null): string {
+  switch (code) {
+    case "conflict":
+      return "Conflict: the rule was changed since it was shown. Nothing was written. Call rule_list, then ask again.";
+    case "not_found":
+      return "Conflict: the rule does not exist any more. Nothing was written.";
+    case "over_budget":
+    case "too_many":
+    case "store_full":
+      return "Refused: the rules would go over their budget (10 active rules and 1200 characters for a client). Nothing was written. Call rule_list, then remove or turn off one first.";
+    case "duplicate":
+      return "Refused: this rule exists already. Nothing was written.";
+    case "damaged":
+      return "Refused: the stored permanent rules could not be read cleanly. Nothing was written. The owner repairs them in Doggybrain → About you → Permanent rules.";
+    case "forbidden_scope":
+      return "Refused: this client can only add a rule for every AI client or for its own profile. Nothing was written.";
+    case "invalid_text":
+    case "invalid_scope":
+      return "Refused: the rule is not valid any more. Nothing was written.";
+    default:
+      return "Refused: the rule change could not be applied. Nothing was written. Call rule_list, then ask again.";
+  }
+}
+
+/** Outcome of a refused item (content-free, see `ruleErrorMessage`). */
 function failed(event: string, err: unknown): ItemApplyOutcome {
   if (!(err instanceof RuleError)) throw err;
-  const message =
-    err.code === "conflict"
-      ? "Conflict: the rule was changed since it was shown. Nothing was written. Call rule_list, then ask again."
-      : err.code === "not_found"
-        ? "Conflict: the rule does not exist any more. Nothing was written."
-        : err.code === "over_budget" || err.code === "too_many" || err.code === "store_full"
-          ? "Refused: the rules would go over their budget (10 active rules and 1200 characters for a client). Nothing was written. Call rule_list, then remove or turn off one first."
-          : err.code === "duplicate"
-            ? "Refused: this rule exists already. Nothing was written."
-            : "Refused: the rule is not valid any more. Nothing was written.";
   return {
     outcome: err.code === "conflict" || err.code === "not_found" ? "conflict" : "failed",
     event,
-    message,
+    message: ruleErrorMessage(err.code),
   };
 }
 

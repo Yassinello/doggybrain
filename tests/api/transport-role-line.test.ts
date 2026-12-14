@@ -6,6 +6,7 @@
  * Same fake-mcp-server harness as transport-server-info.test.ts.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { SAFETY_BLOCK } from "@/core/server-instructions";
 
 let capturedServerOptions: { instructions?: string } | undefined;
 let callerMeta: Record<string, unknown> | null = null;
@@ -108,19 +109,21 @@ describe("PRF-13 — the role line in initialize.instructions", () => {
     callerMeta = { profileId: "captain", profileName: "Captain", profileRole: "chief of staff" };
     rules = "Permanent rules from the owner (apply in every task):\n- Be brief.";
     await initialize();
+    // No context connector in this registry: the safety lines are pinned
+    // right after the rules (lot M2 review, finding 5).
     expect(capturedServerOptions?.instructions).toBe(
-      `You work as Ana's chief of staff. Ana calls this role "Captain".\n\n${rules}`
+      `You work as Ana's chief of staff. Ana calls this role "Captain".\n\n${rules}\n\n${SAFETY_BLOCK}`
     );
     callerMeta = null;
     await initialize();
-    expect(capturedServerOptions?.instructions).toBe(rules);
+    expect(capturedServerOptions?.instructions).toBe(`${rules}\n\n${SAFETY_BLOCK}`);
   });
 
   it("is served when the profile has a role", async () => {
     callerMeta = { profileId: "captain", profileName: "Captain", profileRole: "chief of staff" };
     await initialize();
     expect(capturedServerOptions?.instructions).toBe(
-      'You work as Ana\'s chief of staff. Ana calls this role "Captain".'
+      `You work as Ana's chief of staff. Ana calls this role "Captain".\n\n${SAFETY_BLOCK}`
     );
   });
 
