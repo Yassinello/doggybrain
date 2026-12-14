@@ -948,7 +948,9 @@ describe("Lot M1 review — finding 5: requests per client are capped per day", 
     }
     expect(await make(meta())).toMatchObject({ ok: false, code: "too_many_today" });
     expect(await make(other())).toMatchObject({ ok: true });
-  });
+    // 50 creations and 50 decisions on the file KV (atomic renames): ~17 s
+    // on a CI runner, so this one test gets a longer budget than the 15 s default.
+  }, 60_000);
 });
 
 describe("Lot M1 review — finding 6: the approve page shows the claimed source as plain text", () => {
