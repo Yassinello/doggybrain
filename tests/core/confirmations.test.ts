@@ -781,6 +781,35 @@ describe("Lot M1 review — finding 1: deciding proposals is a write, gated as o
     expect(isInputRequiredResult(await decide(meta(), p.id))).toBe(true);
   });
 
+  it("lot M2: a rule proposal follows rule_add's rules, and the decider's profile", async () => {
+    const { createProposal, proposalBudgetFor, ABSENT_BASE } =
+      await import("@/core/brain-proposals");
+    const p = await runWithCallerMeta(other(), async () =>
+      createProposal(
+        {
+          type: "rule",
+          author: { deviceId: "dev_pho0001", label: "Phone" },
+          source: "s",
+          target: { kind: "rule", action: "add", ruleId: null, tenant: null },
+          payload: { text: "Answer in French.", scope: { profiles: ["writer"] } },
+          base: ABSENT_BASE,
+        },
+        await proposalBudgetFor({ tokenId: "9f8e7d6c", access: "full" })
+      )
+    );
+    expect(structured(await decide(meta({ rules: { rule_add: "blocked" } }), p.id)).error).toBe(
+      "not_allowed"
+    );
+    expect(structured(await decide(meta({ rules: { rule_add: "approval" } }), p.id)).error).toBe(
+      "needs_approval"
+    );
+    // A memory client bound to "default" does not see a rule for "writer".
+    const hidden = await decide(meta({ access: "memory" }), p.id);
+    expect(structured(hidden).error).toBe("not_found");
+    expect(text(hidden)).not.toContain("Answer in French.");
+    expect(isInputRequiredResult(await decide(meta(), p.id))).toBe(true);
+  });
+
   it("a skill outside the decider's skill scope is unknown to it: never shown in the question", async () => {
     const { runWithSkillScope } = await import("@/core/token-scope");
     const id = await propose(other(), "secret-skill", "finance");

@@ -34,6 +34,13 @@ import { getContextKVStore } from "./request-context";
 import { getConfig } from "./config-facade";
 import { bumpConfigRevision } from "./config-revision";
 import { isValidVaultRulesValue, VAULT_RULES_KEY } from "./vault-rules-store";
+import {
+  PERMANENT_RULES_KEY,
+  isValidPermanentRulesValue,
+  parsePermanentRules,
+  scopeText,
+  type PermanentRule,
+} from "./permanent-rules";
 import { emit } from "./events";
 import { toMsg } from "./error-utils";
 import { openStoredValue, resetCredentialHydration, sealStoredValue } from "./credential-store";
@@ -347,6 +354,11 @@ function readItems(
           ok = false;
           break;
         }
+        // Lot M2 (PRM-01): permanent rules too (text, scope and budget).
+        if (k === PERMANENT_RULES_KEY && !isValidPermanentRulesValue(v)) {
+          ok = false;
+          break;
+        }
         keys[k] = v;
       }
     }
@@ -551,6 +563,46 @@ async function instanceRulesChange(
   return changes.length ? { profile: INSTANCE_RULES_LABEL, when: "replace", changes } : null;
 }
 
+/** The name the owner sees for the permanent rules in a rights change. */
+export const PERMANENT_RULES_LABEL = "Every AI client (permanent rules of About you)";
+
+/**
+ * Lot M2 (PRM-01): the permanent rules of the file, when they would add or
+ * change rules here — served to every AI client at the start of each
+ * session, so they are a rights change: listed, and written only once the
+ * owner confirmed (a file can carry an injected rule). Unlike vault rules,
+ * rules where there are none here are listed too (`always`).
+ */
+async function permanentRulesChange(
+  kv: KVStore,
+  item: BrainItem,
+  status: Status
+): Promise<RightsChange | null> {
+  const incoming = item.keys[PERMANENT_RULES_KEY];
+  if (incoming === undefined || status === "same") return null;
+  const key = (r: PermanentRule) => `${r.text}\u0000${JSON.stringify(r.scope)}\u0000${r.active}`;
+  const here = parsePermanentRules(await kv.get(PERMANENT_RULES_KEY)).rules;
+  const there = parsePermanentRules(incoming).rules;
+  const hereKeys = new Set(here.map(key));
+  const thereKeys = new Set(there.map(key));
+  // Lot M2 review (finding 3): every rule the import adds or takes away,
+  // in full (a rule is one line of at most 200 characters, 50 at most).
+  const show = (r: PermanentRule) =>
+    `"${r.text}" (${scopeText(r.scope)}${r.active ? "" : ", off"})`;
+  const added = there.filter((r) => !hereKeys.has(key(r)));
+  const removed = here.filter((r) => !thereKeys.has(key(r)));
+  const changes: string[] = [
+    ...added.map((r) => `Permanent rule added: ${show(r)}`),
+    ...removed.map((r) => `Permanent rule removed: ${show(r)}`),
+  ];
+  if (changes.length === 0) return null;
+  return {
+    profile: PERMANENT_RULES_LABEL,
+    when: status === "new" ? "always" : "replace",
+    changes,
+  };
+}
+
 function emptyReport(category: BrainCategory): CategoryReport {
   return {
     category,
@@ -687,6 +739,8 @@ export async function inspectFile(
       if (change) storage.push(change);
       const ruleChange = await instanceRulesChange(kv, item, status);
       if (ruleChange) rights.push(ruleChange);
+      const permanentChange = await permanentRulesChange(kv, item, status);
+      if (permanentChange) rights.push(permanentChange);
     }
     if (storage.length) r.storage = storage;
     if (rights.length) r.rights = rights;
@@ -1313,6 +1367,16 @@ async function applyItems(
         warn(
           job,
           `The vault path rules of the file were not imported: they change the rules here (${ruleChange.changes.slice(0, 3).join("; ")}). Import the file again and confirm the rights change to bring them.`
+        );
+        continue;
+      }
+      // Lot M2 (PRM-01): new or different permanent rules only once confirmed.
+      const permanentChange = await permanentRulesChange(kv, item, s);
+      if (permanentChange) {
+        r.failed++;
+        warn(
+          job,
+          `The permanent rules of the file were not imported: they change the rules every AI client follows (${permanentChange.changes.slice(0, 2).join("; ")}). Import the file again and confirm the rights change to bring them.`
         );
         continue;
       }

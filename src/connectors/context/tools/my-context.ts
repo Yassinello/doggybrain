@@ -15,6 +15,13 @@ import {
   profileExists,
   saveProfile,
 } from "@/core/profiles";
+import {
+  DAMAGED_WARNING,
+  activeRulesFor,
+  callerProfileId,
+  readPermanentRules,
+  rulesBlock,
+} from "@/core/permanent-rules";
 import { proposeProfileChange, sourceField } from "./proposals";
 
 /**
@@ -137,9 +144,26 @@ export const myContextSchema = {};
 
 export async function handleMyContext(): Promise<ToolResult> {
   const names = await existingBoundProfiles();
-  if (names.length > 1) return composedContext(names);
-  const profile = await readActiveProfile();
-  return singleContext(profile);
+  const result =
+    names.length > 1 ? await composedContext(names) : singleContext(await readActiveProfile());
+  return withPermanentRules(result);
+}
+
+/**
+ * Lot M2 (PRM-05): the owner's permanent rules for this client come first.
+ * Without any, the result is exactly what it was.
+ */
+async function withPermanentRules(result: ToolResult): Promise<ToolResult> {
+  // Lot M2 review (finding 7): a damaged store is said, never silently empty.
+  const stored = await readPermanentRules();
+  const rules = rulesBlock(activeRulesFor(stored.rules, callerProfileId(getCallerMeta())));
+  const block = [stored.damaged ? DAMAGED_WARNING : null, rules].filter(Boolean).join("\n");
+  if (!block) return result;
+  const [first, ...rest] = result.content;
+  if (first?.type !== "text") {
+    return { ...result, content: [{ type: "text", text: block }, ...result.content] };
+  }
+  return { ...result, content: [{ ...first, text: `${block}\n\n${first.text}` }, ...rest] };
 }
 
 /**

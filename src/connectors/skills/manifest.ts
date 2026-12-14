@@ -183,7 +183,7 @@ export const skillsConnector: ConnectorManifest = {
     extensions: ["skills_list", "skill_load"],
     bundle: ["skills_list", "skill_load", "skill_read_file"],
   },
-  instructions: () => buildSkillsInstructions(getCurrentSkillScope()),
+  instructions: (maxChars?: number) => buildSkillsInstructions(getCurrentSkillScope(), maxChars),
   // Prime the KV-backed sync cache so `tools` returns fresh data on the
   // first cold-lambda request (critical for Upstash where the sync file
   // path does not exist).

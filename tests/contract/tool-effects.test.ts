@@ -26,6 +26,10 @@ import type { ConnectorManifest, ToolDefinition, ToolEffect } from "@/core/types
 const EXPECTED_EFFECT: Record<string, ToolEffect> = {
   // memory — writes or replaces a part of the brain; never deletes.
   my_context_update: "memory",
+  // Lot M2 (PRM-02): permanent rules, B1 confirmation or Inbox proposal.
+  rule_add: "memory",
+  rule_remove: "memory",
+  rule_update: "memory",
   skill_template_install: "memory",
   skill_propose: "memory",
   // MCP-02 / MCP-03 (XMF-02): the B1 skill tools (a delete goes to a 30-day trash).
@@ -155,11 +159,11 @@ describe("AGT-01 — tool effects (contract)", () => {
     }
   });
 
-  it("AGT-01 / PRP-03 / MEM-02 / MEM-04 — the 51 destructive tools have the effect of the spec table", () => {
+  it("AGT-01 / PRP-03 / MEM-02 / MEM-04 — the 54 destructive tools have the effect of the spec table", () => {
     const actual = Object.fromEntries(
       tools.filter((t) => t.destructive).map((t) => [t.name, t.effect])
     );
-    expect(Object.keys(EXPECTED_EFFECT)).toHaveLength(51);
+    expect(Object.keys(EXPECTED_EFFECT)).toHaveLength(54);
     expect(actual).toEqual(EXPECTED_EFFECT);
   });
 

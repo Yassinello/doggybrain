@@ -211,10 +211,15 @@ export async function skillReadFile(args: {
 /**
  * Build the MCP `initialize.instructions` block from the warm cache
  * (sync). Empty string when the caller sees no skills.
+ *
+ * Lot M2 (PRM-04): with `maxChars`, the block is at most that long — fewer
+ * skills, then "… and N more: call skills_list"; below the header, one
+ * line pointing at skills_list, or nothing.
  */
-export function buildSkillsInstructions(scope: string[] | null): string {
+export function buildSkillsInstructions(scope: string[] | null, maxChars?: number): string {
   const skills = visibleSkills(listSkillsSync(), scope).sort((a, b) => a.id.localeCompare(b.id));
   if (skills.length === 0) return "";
+  if (maxChars !== undefined) return cappedSkillsInstructions(skills, scope, maxChars);
   const lines = [
     "Doggybrain holds the user's personal skills library (Agent Skills format).",
     "When a request matches one of the skills below, call `skill_load` with its name BEFORE answering and follow the returned instructions; fetch bundled files with `skill_read_file` only when needed. Use `skills_list` to search the full catalogue.",
@@ -236,6 +241,41 @@ export function buildSkillsInstructions(scope: string[] | null): string {
     lines.push(`- … and ${skills.length - shown} more: call skills_list.`);
   }
   return lines.join("\n");
+}
+
+/** The catalogue within `maxChars` (strict). */
+function cappedSkillsInstructions(
+  skills: Skill[],
+  scope: string[] | null,
+  maxChars: number
+): string {
+  const full = buildSkillsInstructions(scope);
+  if (full.length <= maxChars) return full;
+  const lines = [
+    "Doggybrain holds the user's personal skills library (Agent Skills format).",
+    "When a request matches one of the skills below, call `skill_load` with its name BEFORE answering and follow the returned instructions; fetch bundled files with `skill_read_file` only when needed. Use `skills_list` to search the full catalogue.",
+    "",
+    "Skills:",
+  ];
+  const more = (n: number) => `- … and ${n} more: call skills_list.`;
+  let used = lines.join("\n").length;
+  let shown = 0;
+  for (const s of skills.slice(0, MAX_INSTRUCTION_SKILLS)) {
+    const desc = (s.description || s.name).replace(/\s+/g, " ").slice(0, 200);
+    const line = `- ${toAgentName(s.id)}: ${desc}`;
+    const rest = skills.length - shown - 1;
+    const tail = rest > 0 ? more(rest).length + 1 : 0;
+    if (used + line.length + 1 + tail > maxChars) break;
+    lines.push(line);
+    used += line.length + 1;
+    shown += 1;
+  }
+  if (shown < skills.length) lines.push(more(skills.length - shown));
+  const text = lines.join("\n");
+  if (shown > 0 && text.length <= maxChars) return text;
+  const short =
+    "Doggybrain holds the user's personal skills library: when a request may match one, call skills_list, then skill_load.";
+  return short.length <= maxChars ? short : "";
 }
 
 // ── skill:// resources ──────────────────────────────────────────────────

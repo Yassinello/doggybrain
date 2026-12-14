@@ -201,6 +201,10 @@ export const PROPOSAL_BACKED_TOOLS: ReadonlySet<string> = new Set([
   "skill_save",
   "skill_delete",
   "skill_restore",
+  // Lot M2 (PRM-02): the permanent rule tools (B1, or an Inbox proposal).
+  "rule_add",
+  "rule_remove",
+  "rule_update",
 ]);
 
 /**

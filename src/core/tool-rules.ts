@@ -96,6 +96,9 @@ const PROPOSAL_TOOL_CONNECTORS: Readonly<Record<string, string>> = {
   skill_save: "context",
   skill_delete: "context",
   skill_restore: "context",
+  rule_add: "context",
+  rule_remove: "context",
+  rule_update: "context",
   brain_proposals_decide: "context",
   memory_remember: "memory",
 };

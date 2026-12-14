@@ -81,7 +81,8 @@ export interface AuditEvent {
    * `confirmed`, `declined`, `expired` for a request; `applied`,
    * `conflict`, `failed` for one of its items (`reason` names the event:
    * `skill_saved`, `skill_deleted`, `skill_restored`, `proposal_decided`,
-   * `template_installed`). Never the content of a skill.
+   * `template_installed`; lot M2: `rule_added`, `rule_removed`,
+   * `rule_updated`). Never the content of a skill or a rule.
    */
   outcome: string;
   /** Content-free target: vault path, hostname, preview / proposal id. */

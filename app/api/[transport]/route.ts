@@ -1,3 +1,5 @@
+import { callerRulesBlock } from "@/core/permanent-rules";
+import { assembleServerInstructions, type InstructionPart } from "@/core/server-instructions";
 import { createMcpHandler } from "mcp-handler";
 import { refreshVaultLayout } from "@/core/vault-layout-store";
 import type { CallToolResult } from "@modelcontextprotocol/server";
@@ -240,6 +242,10 @@ async function buildHandler(
   const gate = toolGateContext(getCallerMeta(), { transport: true });
   // PRF-13: the role line of the caller's profile (none without a role).
   const roleLine = await profileRoleLine(getCallerMeta());
+  // Lot M2 (PRM-03): the owner's permanent rules for the caller's profile,
+  // right after the role line (one read of this tenant's store, no cache).
+  // An unreadable store serves no rule rather than failing the session.
+  const rulesBlock = await callerRulesBlock(getCallerMeta()).catch(() => null);
   // A-04: one right per channel, derived from the same gate — a connector's
   // resources, prompts, extensions and instructions reach this caller only
   // when it may call the tools that gate them (src/core/channel-access.ts).
@@ -655,21 +661,37 @@ async function buildHandler(
       // instructions (the skills connector publishes the caller's catalogue
       // so any client knows when to call skill_load). Out-of-scope
       // connectors contribute nothing.
+      // Lot M2 (PRM-03, PRM-04): the role line, then the permanent rules,
+      // then the connectors; capped at 4 000 characters
+      // (src/core/server-instructions.ts).
       ...(() => {
-        const parts: string[] = [];
+        const parts: InstructionPart[] = [];
         for (const pack of enabledPacks) {
-          if (!pack.manifest.instructions) continue;
+          const contribute = pack.manifest.instructions;
+          if (!contribute) continue;
           if (!isConnectorAllowed(connectorScope, pack.manifest.id)) continue;
           if (!channelOpen(pack.manifest, "instructions")) continue;
           try {
-            const text = pack.manifest.instructions();
-            if (text) parts.push(text);
+            const text = contribute();
+            if (text) {
+              parts.push({
+                id: pack.manifest.id,
+                text,
+                shrink: (maxChars) => {
+                  try {
+                    return contribute(maxChars);
+                  } catch {
+                    return "";
+                  }
+                },
+              });
+            }
           } catch {
             // A broken contributor never blocks the transport.
           }
         }
-        if (roleLine) parts.unshift(roleLine);
-        return parts.length ? { instructions: parts.join("\n\n") } : {};
+        const instructions = assembleServerInstructions({ roleLine, rulesBlock, parts });
+        return instructions ? { instructions } : {};
       })(),
     }
   );

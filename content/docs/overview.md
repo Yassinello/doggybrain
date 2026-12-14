@@ -10,7 +10,7 @@ The full guide, with screenshots of every page, is at [doggybrain.ai/how-it-work
 
 ## What Doggybrain is
 
-Doggybrain is your personal AI hub: **About you, one library of skills and one memory**, shared by every AI client you connect (Claude, ChatGPT, Cursor, Claude Code, Codex and any MCP client). Tell one client something, and the next one knows it. Write a skill once, and every client can use it.
+Doggybrain is your personal AI hub: **About you, one library of skills and one memory**, shared by every AI client you connect (Claude, ChatGPT, Cursor, Claude Code, Codex and any MCP client). Tell one client something, and the next one can look it up. Write a skill once, and every client can use it.
 
 It is a hub, not an agent: your AI clients do the thinking. Doggybrain serves them your context and your tools when they ask, and keeps the risky parts under your control.
 

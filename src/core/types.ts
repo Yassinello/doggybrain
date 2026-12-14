@@ -396,8 +396,12 @@ export interface ConnectorManifest {
    * block. Called per request (inside the request's async context, so
    * per-token scopes are available); return "" to contribute nothing. The
    * transport joins contributions of in-scope connectors.
+   *
+   * Lot M2 (PRM-04): the whole instructions are capped (4 000 characters,
+   * src/core/server-instructions.ts). A contribution that can shorten
+   * itself honours `maxChars` (the skills catalogue); the others ignore it.
    */
-  instructions?: (() => string) | undefined;
+  instructions?: ((maxChars?: number) => string) | undefined;
   /**
    * SKX-01 — optional MCP protocol extensions (e.g.
    * `io.modelcontextprotocol/skills`). The transport calls it, after the

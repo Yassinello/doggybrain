@@ -398,6 +398,11 @@ const IMPORTABLE_SETTING_KEYS = new Set([
   // Vault spec lot D (RUL-01): the instance's path rules — configuration
   // that only restricts; an import refuses a list that does not validate.
   "settings:vaultRules",
+  // Lot M2 (PRM-01): the owner's permanent rules — served to every AI
+  // client, so an import that adds or changes them is a rights change the
+  // owner confirms (src/core/brain-import.ts); refused when they do not
+  // validate.
+  "settings:permanentRules",
 ]);
 
 export function isImportableSettingKey(rawKey: string): boolean {

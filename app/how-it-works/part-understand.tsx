@@ -12,7 +12,7 @@ const FOUR = [
   },
   {
     name: "Memory",
-    body: "Notes and dated facts any AI can read and add to. Say it once in Claude, ChatGPT knows it.",
+    body: "Notes and dated facts any AI can read and add to. Say it once in Claude, ChatGPT can look it up.",
   },
   {
     name: "Skills",

@@ -33,7 +33,7 @@ import { ApprovalCard, type ApprovalItem } from "./inbox-approval-card";
 /** Fired after a decision so the navigation badge refreshes at once. */
 const INBOX_CHANGED_EVENT = "kebab:inbox-changed";
 
-type TypeFilter = "all" | "approval" | "profile" | "fact" | "skill";
+type TypeFilter = "all" | "approval" | "profile" | "fact" | "skill" | "rule";
 
 /**
  * "Needs your OK" holds every approval request: the messages an assistant
@@ -46,6 +46,7 @@ const TYPE_FILTERS: { id: TypeFilter; label: string }[] = [
   { id: "profile", label: "Profile" },
   { id: "fact", label: "Facts" },
   { id: "skill", label: "Skills" },
+  { id: "rule", label: "Rules" },
 ];
 
 const NOTICE_KEY = "kebab.inbox.bookmarkNoticeDismissed";
@@ -69,7 +70,7 @@ function clientNameOf(d: DeviceInfo): string {
 type Item =
   | { kind: "approval"; key: string; at: number; pending: boolean; approval: ApprovalItem }
   | {
-      kind: "profile" | "fact" | "skill";
+      kind: "profile" | "fact" | "skill" | "rule";
       key: string;
       at: number;
       pending: boolean;
@@ -208,7 +209,14 @@ export function InboxTab() {
   }, [focusId, rows, items]);
 
   const counts = useMemo(() => {
-    const c: Record<TypeFilter, number> = { all: 0, approval: 0, profile: 0, fact: 0, skill: 0 };
+    const c: Record<TypeFilter, number> = {
+      all: 0,
+      approval: 0,
+      profile: 0,
+      fact: 0,
+      skill: 0,
+      rule: 0,
+    };
     for (const i of items) {
       if (!i.pending) continue;
       c.all++;

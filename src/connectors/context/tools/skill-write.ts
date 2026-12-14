@@ -553,6 +553,8 @@ function shownProposalText(
         : `${head}\n${skillText(p.payload.skillMd, p.payload.files)}`;
     case "fact":
       return `${head}\n${p.payload.line}${p.payload.replacedLine ? `\nReplaces: ${p.payload.replacedLine}` : ""}`;
+    case "rule":
+      return `${head}\n${p.target.action === "remove" ? "Removes: " : ""}${p.payload.text}${p.payload.previousText !== undefined && p.payload.previousText !== p.payload.text ? `\nReplaces: ${p.payload.previousText}` : ""}${p.payload.active !== undefined ? `\nActive once applied: ${p.payload.active ? "yes" : "no"}` : ""}`;
   }
 }
 
@@ -564,6 +566,18 @@ const WRITE_TOOL_OF: Record<"skill" | "fact" | "profile", { name: string; connec
 };
 
 /**
+ * The write tool a decision follows: by type, and for a rule by its action
+ * (rule_add, rule_remove or rule_update; lot M2 review, finding 4).
+ */
+function writeToolOf(p: NonNullable<Awaited<ReturnType<typeof getProposalEntry>>>["proposal"]): {
+  name: string;
+  connectorId: string;
+} {
+  if (p.type === "rule") return { name: `rule_${p.target.action}`, connectorId: "context" };
+  return WRITE_TOOL_OF[p.type];
+}
+
+/**
  * Why the deciding client may not decide this proposal itself, or null.
  * It may only decide what it could write itself (the rules of its profile
  * for the matching write tool: blocked, not listed, "Needs approval") and
@@ -573,7 +587,7 @@ async function decisionRefusal(
   p: NonNullable<Awaited<ReturnType<typeof getProposalEntry>>>["proposal"]
 ): Promise<{ code: string; message: string } | null> {
   const meta = getCallerMeta();
-  const tool = WRITE_TOOL_OF[p.type];
+  const tool = writeToolOf(p);
   if (meta) {
     if (shouldPropose(tool.name, meta)) {
       return {
@@ -615,6 +629,21 @@ async function decisionRefusal(
       if (!boundProfileNames().includes(p.target.profile)) return hidden;
       if (p.target.storage === "vault" && p.target.path) {
         return vaultPathRefusal(p.id, p.target.path, hidden);
+      }
+      return null;
+    }
+    case "rule": {
+      // Lot M2: a client without full access decides only the rules that
+      // apply to its own profile (as rule_list shows them), now and as proposed.
+      if (!meta || meta.access === "full") return null;
+      const { appliesTo, callerProfileId, readPermanentRules } =
+        await import("@/core/permanent-rules");
+      const profile = callerProfileId(meta);
+      const proposed = p.payload.scope;
+      if (proposed !== "all" && !proposed.profiles.includes(profile)) return hidden;
+      if (p.target.ruleId) {
+        const now = (await readPermanentRules()).rules.find((r) => r.id === p.target.ruleId);
+        if (now && !appliesTo(now, profile)) return hidden;
       }
       return null;
     }

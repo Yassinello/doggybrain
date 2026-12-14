@@ -11,7 +11,7 @@
  * see the skill as it is now.
  */
 import type { ConfirmationAuthor, ConfirmationItem, ConfirmedVia } from "./confirmations";
-import { decideProposal, getProposalEntry } from "./brain-proposals";
+import { decideProposal, getProposalEntry, type Proposal } from "./brain-proposals";
 import { getCurrentTenantId } from "./request-context";
 import { getCurrentSkillScope, isSkillVisible } from "./token-scope";
 
@@ -284,10 +284,25 @@ async function applyProposalDecide(
   } else if (p.target.kind === "profile") {
     undo =
       "To undo: the owner restores the previous text in Doggybrain → About you → History (or my_context_update with the previous text).";
+  } else if (p.target.kind === "rule") {
+    undo = ruleProposalUndo(p.target, (p as Extract<Proposal, { type: "rule" }>).payload);
   } else {
     undo = `To undo: memory_forget {id} with the id memory_recall gives for this fact of "${p.target.subject}".`;
   }
   return { outcome: "applied", event: "proposal_decided", message: `${r.outcome} ${undo}` };
+}
+
+/** Lot M2: the undo of an accepted rule proposal. */
+function ruleProposalUndo(
+  t: Extract<Proposal["target"], { kind: "rule" }>,
+  payload: Extract<Proposal, { type: "rule" }>["payload"]
+): string {
+  if (t.action === "remove") {
+    // The rule's text is content: it is not stored with the request.
+    return `To undo: rule_add with the same text and scope: ${JSON.stringify(payload.scope === "all" ? "all" : payload.scope.profiles)} (the Inbox keeps the proposal).`;
+  }
+  if (t.action === "add") return "To undo: rule_remove {id} with the id rule_list gives for it.";
+  return `To undo: rule_update {id: ${JSON.stringify(t.ruleId)}, ...} with its previous state (rule_list shows the current one).`;
 }
 
 /** Apply one confirmed item. Throws only on an unexpected store failure. */
@@ -304,5 +319,12 @@ export async function applyConfirmationItem(
       return applySkillRestore(item, ctx);
     case "proposal_decide":
       return applyProposalDecide(item);
+    // Lot M2 (PRM-02): permanent rules (src/core/permanent-rule-items.ts).
+    case "rule_add":
+    case "rule_remove":
+    case "rule_update": {
+      const { applyRuleItem } = await import("./permanent-rule-items");
+      return applyRuleItem(item, ctx);
+    }
   }
 }

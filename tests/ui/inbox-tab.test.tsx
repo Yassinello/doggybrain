@@ -140,7 +140,7 @@ describe("Inbox", () => {
       within(types)
         .getAllByRole("radio")
         .map((r) => r.textContent)
-    ).toEqual(["All3", "Needs your OK1", "Profile", "Facts2", "Skills"]);
+    ).toEqual(["All3", "Needs your OK1", "Profile", "Facts2", "Skills", "Rules"]);
     fireEvent.click(within(types).getByRole("radio", { name: /^Needs your OK/ }));
     expect(within(list).getAllByTestId("inbox-item")).toHaveLength(1);
     const decided = screen.getByRole("switch", { name: "Show decided" });
