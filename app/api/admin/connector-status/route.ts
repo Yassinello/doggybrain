@@ -22,43 +22,16 @@ import { NextResponse } from "next/server";
 import { withAdminAuth } from "@/core/with-admin-auth";
 import { resolveRegistryAsync, loadConnectorManifest } from "@/core/registry";
 import { getApprovalMode } from "@/core/approvals";
-import { getContextKVStore } from "@/core/request-context";
-import { kvScanAll } from "@/core/kv-store";
+import { latestHealthSample } from "@/core/health-sample";
 import { assistClassOf } from "@/core/tool-access";
 import {
   assistToolClass,
   connectorAssistAccess,
   connectorHealth,
   type HealthCheck,
-  type HealthReason,
 } from "@/core/connector-status";
 import type { ToolDefinition } from "@/core/types";
 import { toMsg } from "@/core/error-utils";
-
-interface StoredSample {
-  ts: number;
-  connectors: Record<string, { ok: boolean; reason?: HealthReason }>;
-}
-
-/** The newest deep health sample of this tenant, or null. */
-async function latestSample(): Promise<StoredSample | null> {
-  const kv = getContextKVStore();
-  const keys = await kvScanAll(kv, "health:sample:*");
-  let best: { key: string; ts: number } | null = null;
-  for (const key of keys) {
-    const ts = Number(key.slice("health:sample:".length));
-    if (Number.isFinite(ts) && (!best || ts > best.ts)) best = { key, ts };
-  }
-  if (!best) return null;
-  try {
-    const raw = await kv.get(best.key);
-    const parsed = raw ? (JSON.parse(raw) as StoredSample) : null;
-    return parsed && typeof parsed.ts === "number" && parsed.connectors ? parsed : null;
-  } catch {
-    // silent-swallow-ok: an unreadable sample means "no check yet".
-    return null;
-  }
-}
 
 async function toolsOf(id: string, loaded: readonly ToolDefinition[]): Promise<ToolDefinition[]> {
   if (loaded.length > 0) return [...loaded];
@@ -77,7 +50,7 @@ async function getHandler(): Promise<Response> {
     const approvalMode = getApprovalMode();
     const [registry, sample] = await Promise.all([
       resolveRegistryAsync(),
-      latestSample().catch(() => null),
+      latestHealthSample().catch(() => null),
     ]);
     const connectors = await Promise.all(
       registry.map(async (p) => {

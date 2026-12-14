@@ -244,6 +244,7 @@ Vault spec lot C (LAY-05, LAY-07): Memory → Storage → Folders, the vault lay
 
 - **Auth:** dashboard cookie of a same-origin browser session only (`browserSessionStep`: no `Authorization`, no `?token=`), admin, link signature in the body; refused for a session whose key is an `assist` device (AGT-05).
 - **Body:** `{ decision: "approve" | "reject", sig, tenant? }`. Reject deletes the stored payload and marks the approval index `rejected` (the trace stays).
+- **A proposed AI client** (lot M4, PAR-02): approving a `kebab_config` preview whose change is `client` creates the client and returns `{ ok, status: "applied", message, client: { token, client_id, label, profile_id } }` with `Cache-Control: no-store`. This response is the only place the key ever appears: it is shown once on the `/approve` page, and is never stored with the preview, its outcome or the Activity, nor returned to the AI client (`kebab_config status` gives `client_id` and `label` only). Other kinds of change answer as before.
 - **Confirmation requests** (lot M1, MCP-01): for an id `cfm_<32 hex>` the body is `{ decision: "confirm" | "decline", sig, tenant?, digest, selected: number[] }` — `digest` is the one the `/approve/cfm_…` page showed (another ⇒ `409 digest_mismatch`, nothing applied), `selected` the indexes of the checked items. → `{ ok, status: "confirmed" | "declined", results: [{ item, title, outcome, message }] }`; `409 already_decided | expired | busy`, `404 not_found`, `403 bad_signature`. Same auth.
 
 ### MCP transport: `preview_id` for an `assist` device

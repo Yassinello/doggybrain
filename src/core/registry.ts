@@ -130,7 +130,7 @@ export const ALL_CONNECTOR_LOADERS: ConnectorLoaderEntry[] = [
       "WORKERS_AI_ACCOUNT_ID",
       "WORKERS_AI_API_TOKEN",
     ],
-    toolCount: 14,
+    toolCount: 16,
     category: "brain",
     section: "Memory",
     loader: () => import("@/connectors/vault/manifest").then((m) => m.vaultConnector),

@@ -152,14 +152,19 @@ export async function runInClientCall<T>(
 
 /** Whether the gate may ask the human in the client for this held call. */
 export function canAskInClient(tool: string, meta: CallerMeta | null | undefined): boolean {
+  return !NEVER_IN_CLIENT_TOOLS.has(tool) && canConfirmInClient(meta);
+}
+
+/**
+ * Lot M4 (docs/specs/mcp-first-cdc.md §2.1): whether this request may carry
+ * an in-client question at all, whatever the tool. Used for a confirmation
+ * request whose every item is a provable TIGHTENING of rights (family B1),
+ * which `kebab_config` may ask in the client although its own previews (B2)
+ * never are (`NEVER_IN_CLIENT_TOOLS`).
+ */
+export function canConfirmInClient(meta: CallerMeta | null | undefined): boolean {
   const call = callStore.getStore();
-  return (
-    call !== undefined &&
-    call.capable &&
-    call.ask === undefined &&
-    !NEVER_IN_CLIENT_TOOLS.has(tool) &&
-    confirmsInClient(meta)
-  );
+  return call !== undefined && call.capable && call.ask === undefined && confirmsInClient(meta);
 }
 
 /** A flat form of booleans, the only shape Doggybrain asks for. */

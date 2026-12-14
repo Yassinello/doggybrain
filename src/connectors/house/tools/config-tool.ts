@@ -19,6 +19,11 @@ import {
 } from "@/core/approvals";
 import {
   CONFIG_TOOL,
+  PENDING_CLIENT_PROPOSALS_MAX,
+  RIGHTS_PROPOSAL_TTL_SECONDS,
+  pendingClientProposals,
+  rememberClientProposal,
+  type ValidatedChange,
   PROPOSAL_CAP,
   PROPOSAL_WINDOW_SECONDS,
   listConnectorStatuses,
@@ -29,6 +34,8 @@ import {
   type ProposerScope,
 } from "@/core/config-proposals";
 import { toMsg } from "@/core/error-utils";
+import { requestConfirmation } from "@/core/confirmations";
+import type { GateArgs } from "@/core/approval-gate";
 import { dashboardLink } from "@/connectors/context/tools/setup";
 import { callerView } from "./house-tools";
 
@@ -41,7 +48,7 @@ import { callerView } from "./house-tools";
  */
 
 export const NOT_OFFERED =
-  "Not available here, only in the dashboard: the approval mode, the admin key, tokens and connector credentials, deleting or adding AI clients, and the approval history.";
+  "Not available here, only in the dashboard: the approval mode, the admin key, tokens and connector credentials, deleting AI clients, and the approval history. A new AI client can be proposed (client): its key is shown only to the owner, in the browser.";
 
 export const kebabConfigSchema = {
   action: z
@@ -63,16 +70,43 @@ export const kebabConfigSchema = {
       // AGT-10: "assist" (Asks first client) is deliberately absent — it
       // is never proposable from a conversation, only set in the dashboard.
       access: z.enum(["read", "memory", "full"]).optional(),
-      // PRF-07: kept so the refusal names the dashboard; never applied.
+      // PAR-03 (lot M4): revises PRF-07.
       profile: z
         .string()
         .max(64)
         .optional()
-        .describe("Not accepted: the profile of a client is only changed in the dashboard."),
+        .describe(
+          'The id of the profile the client moves to (action "get" lists them). On its own.'
+        ),
+      tools: z
+        .object({
+          add: z.array(z.string().max(100)).max(50).optional(),
+          remove: z.array(z.string().max(100)).max(50).optional(),
+        })
+        .optional()
+        .describe(
+          "Tools to add to or remove from what this client may use. On its own. For a client on a profile, the change is made on the profile (every client of it)."
+        ),
       label: z.string().max(200).optional().describe("New name of the client."),
     })
     .optional()
-    .describe("propose: one AI client's settings to change."),
+    .describe(
+      "propose: one AI client's settings to change. Removing tools, a weaker mode or a narrower profile is a restriction, confirmed in the conversation when the client can; anything that may give more is confirmed in the browser only."
+    ),
+  client: z
+    .object({
+      name: z.string().max(200).describe("The new client's name (unique, at most 40 characters)."),
+      profile_id: z.string().max(64).describe('The profile it uses (action "get" lists them).'),
+    })
+    .optional()
+    .describe(
+      "propose: a new AI client (Acts directly callers only). The owner confirms in the browser, where its key is shown once; you never get the key."
+    ),
+  source: z
+    .string()
+    .max(500)
+    .optional()
+    .describe("propose: why, as you would tell the owner (shown with a restriction to confirm)."),
   tool: z
     .object({
       name: z.string().max(100),
@@ -85,6 +119,8 @@ export const kebabConfigSchema = {
 
 type Args = {
   action: "get" | "propose" | "status";
+  client?: { name: string; profile_id: string } | undefined;
+  source?: string | undefined;
   instance?:
     | {
         displayName?: string | undefined;
@@ -97,6 +133,7 @@ type Args = {
         id: string;
         access?: "read" | "memory" | "full" | undefined;
         profile?: string | undefined;
+        tools?: { add?: string[] | undefined; remove?: string[] | undefined } | undefined;
         label?: string | undefined;
       }
     | undefined;
@@ -119,7 +156,12 @@ function json(data: Record<string, unknown>, isError = false): ToolResult {
 function proposerScope(): ProposerScope {
   const view = callerView();
   const meta = getCallerMeta();
-  return { selfId: meta?.tokenId ?? null, restricted: !view.full, access: meta?.access };
+  return {
+    selfId: meta?.tokenId ?? null,
+    restricted: !view.full,
+    access: meta?.access,
+    profileId: meta?.profileId ?? null,
+  };
 }
 
 type ProfileRef = { id: string; name: string };
@@ -274,7 +316,7 @@ async function handleGet(): Promise<ToolResult> {
         : {}),
     })),
     how_to_change:
-      'Call kebab_config with action "propose" and ONE of: instance {displayName?, timezone?, locale?}, device {id, access?, label?}, tool {name, enabled}. The owner confirms each change in the browser. The profile of a client is only changed in the dashboard.',
+      'Call kebab_config with action "propose" and ONE of: instance {displayName?, timezone?, locale?}, device {id, access?, label?} or {id, profile} or {id, tools: {add?, remove?}}, tool {name, enabled}, client {name, profile_id}. A restriction of a client (weaker mode, narrower profile, fewer tools) is confirmed in the conversation when your client can ask; every other change in the browser.',
     connector_setup:
       "Connector credentials are entered only in the dashboard: give the owner the setup_link, never ask for a password, token or key in the conversation.",
     not_offered: NOT_OFFERED,
@@ -288,8 +330,10 @@ async function handlePropose(args: Args): Promise<ToolResult> {
       ? { device: args.device }
       : args.tool
         ? { tool: args.tool }
-        : null;
-  const given = [args.instance, args.device, args.tool].filter(Boolean).length;
+        : args.client
+          ? { client: { name: args.client.name, profileId: args.client.profile_id } }
+          : null;
+  const given = [args.instance, args.device, args.tool, args.client].filter(Boolean).length;
   if (!change || given !== 1) {
     return json(
       {
@@ -302,11 +346,61 @@ async function handlePropose(args: Args): Promise<ToolResult> {
   }
   const v = await validateConfigChange(change, proposerScope());
   if (!v.ok) return json({ changed: false, error: v.error }, true);
+  // Lot M4 (§2.1): a provable restriction of a client is B1.
+  if (v.value.tightening) {
+    return requestRightsConfirmation(CONFIG_TOOL, args, v.value, args.source);
+  }
+  return proposeInBrowser(v.value, { client: "client" in change });
+}
 
+/**
+ * Lot M4, B1: a provable restriction, confirmed in the AI client when it
+ * can ask (never for Asks first, which cannot propose rights), else through
+ * the confirmation link (src/core/confirmations.ts).
+ */
+export async function requestRightsConfirmation(
+  tool: string,
+  args: Record<string, unknown>,
+  v: ValidatedChange,
+  source: string | undefined
+): Promise<ToolResult> {
+  return requestConfirmation({
+    tool,
+    args: args as GateArgs,
+    items: [{ kind: "config", change: v.change }],
+    shown: [
+      { title: v.target, text: v.lines.map((l) => `${l.field}: ${l.from} → ${l.to}`).join("\n") },
+    ],
+    source: source?.trim() || "the conversation",
+    rightsTightening: true,
+  });
+}
+
+/**
+ * B2: store the change as a preview, applied when the owner confirms it in
+ * the browser (`/approve/<id>`, admin session). Never in the AI client.
+ */
+export async function proposeInBrowser(
+  v: ValidatedChange,
+  opts: { client?: boolean } = {}
+): Promise<ToolResult> {
+  // Lot M4: every new kind of change (profile, tools, client, vault rules) lives 24 hours.
+  const fresh = v.why !== undefined || v.write !== undefined;
+  const ttl = fresh ? RIGHTS_PROPOSAL_TTL_SECONDS : APPROVAL_TTL_SECONDS;
   let url: string;
   let previewId: string;
   let expiresAt: number;
   try {
+    // CLT-04: at most two client proposals waiting at once.
+    if (opts.client && (await pendingClientProposals()) >= PENDING_CLIENT_PROPOSALS_MAX) {
+      return json(
+        {
+          changed: false,
+          error: `${PENDING_CLIENT_PROPOSALS_MAX} new AI clients already wait for the owner's confirmation. Ask them to confirm or refuse those first.`,
+        },
+        true
+      );
+    }
     if (!(await takeProposalSlot())) {
       return json(
         {
@@ -317,12 +411,16 @@ async function handlePropose(args: Args): Promise<ToolResult> {
       );
     }
     const meta = getCallerMeta();
+    const by = meta?.deviceId ?? meta?.tokenId ?? null;
     const rec = await createPreview({
       tool: CONFIG_TOOL,
-      summary: proposalSummary(v.value),
-      payload: { change: v.value.change },
+      summary: proposalSummary(v),
+      // `by` (lot M4): the proposing client, for the Activity of the decision.
+      payload: { change: v.change, ...(fresh && by ? { by } : {}) },
       requestedBy: meta?.label ?? meta?.tokenId ?? null,
+      ...(fresh ? { ttlSeconds: ttl } : {}),
     });
+    if (opts.client) await rememberClientProposal(rec.id);
     url = await buildApprovalUrl(rec.id);
     previewId = rec.id;
     expiresAt = rec.expiresAt;
@@ -335,18 +433,23 @@ async function handlePropose(args: Args): Promise<ToolResult> {
       true
     );
   }
+  const lasts = ttl >= 3600 ? `${ttl / 3600} hours` : `${ttl / 60} minutes`;
   return json({
     changed: false,
     confirmation_required: true,
-    target: v.value.target,
-    changes: v.value.lines,
+    target: v.target,
+    changes: v.lines,
+    ...(v.why?.length ? { confirmed_in_browser_because: v.why } : {}),
     preview_id: previewId,
     confirmation_url: url,
     expires_at: new Date(expiresAt).toISOString(),
     next_step:
       `Nothing has changed yet. Give the owner this link: ${url} . They check the change and confirm it in their browser; it is applied right then. ` +
+      (opts.client
+        ? "The new client's key is shown to the owner there, once: never ask for it in the conversation. "
+        : "") +
       `Do not say it is done before that. When they say they confirmed, call kebab_config with action "status" and preview_id "${previewId}". ` +
-      `The link expires in ${APPROVAL_TTL_SECONDS / 60} minutes.`,
+      `The link expires in ${lasts}.`,
   });
 }
 
@@ -361,6 +464,10 @@ async function handleStatus(args: Args): Promise<ToolResult> {
       preview_id: id,
       status: outcome.status,
       message: outcome.message,
+      // CLT-02: a created client is named, its key never returned.
+      ...(outcome.client
+        ? { created: true, client_id: outcome.client.client_id, label: outcome.client.label }
+        : {}),
       ...(outcome.status === "failed"
         ? {
             next_step:

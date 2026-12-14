@@ -330,5 +330,29 @@ export async function applyConfirmationItem(
       const { applyRuleItem } = await import("./permanent-rule-items");
       return applyRuleItem(item, ctx);
     }
+    case "config":
+      return applyConfigItem(item);
   }
+}
+
+/**
+ * Lot M4 (PAR-03, PAR-04): a tightening of rights, re-validated now and
+ * applied only if it is still a tightening (src/core/config-proposals.ts).
+ * Its undo is a loosening: always confirmed in the browser.
+ */
+async function applyConfigItem(
+  item: Extract<ConfirmationItem, { kind: "config" }>
+): Promise<ItemApplyOutcome> {
+  const { applyConfigChange } = await import("./config-proposals");
+  const r = await applyConfigChange(item.change, { tighteningOnly: true });
+  const vault = "vault_rules" in item.change;
+  const event = vault ? "vault_rule_changed" : "client_restricted";
+  if (!r.ok) {
+    const conflict = /changed since|no longer|base/.test(r.error);
+    return { outcome: conflict ? "conflict" : "failed", event, message: r.error };
+  }
+  const undo = vault
+    ? "To undo: vault_rules_propose with the reverse change (a loosening: the owner confirms it in the browser), or the owner changes it in the dashboard (Memory → Rules, Profiles)."
+    : "To undo: kebab_config propose the previous setting (a widening: the owner confirms it in the browser), or the owner changes it in the dashboard (AI clients, Profiles).";
+  return { outcome: "applied", event, message: `${r.message} ${undo}` };
 }

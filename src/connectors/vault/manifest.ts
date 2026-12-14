@@ -29,6 +29,12 @@ import { vaultRecentSchema, handleVaultRecent } from "./tools/vault-recent";
 import { vaultStatsSchema, handleVaultStats } from "./tools/vault-stats";
 import { vaultBacklinksSchema, handleVaultBacklinks } from "./tools/vault-backlinks";
 import { vaultDueSchema, handleVaultDue } from "./tools/vault-due";
+import {
+  handleVaultRules,
+  handleVaultRulesPropose,
+  vaultRulesProposeSchema,
+  vaultRulesSchema,
+} from "./tools/vault-rules";
 import { getConfig } from "@/core/config-facade";
 import { vaultResources } from "./resources";
 import { VAULT_GUIDE } from "./guide";
@@ -256,6 +262,32 @@ export const vaultConnector: ConnectorManifest = {
       schema: vaultDueSchema,
       handler: async (args) => handleVaultDue(args),
       destructive: false,
+    }),
+    // MCP first, lot M4 (PAR-04): the path rules, read (family A) and proposed.
+    defineTool({
+      name: "vault_rules",
+      title: "Vault path rules",
+      description:
+        "Read the vault path rules that apply to this client (the instance's and its profile's), with the base to propose a change against. With path: test whether this client can read that note and what it may change there (create, rewrite, append, delete, move), and which rule decides.",
+      schema: vaultRulesSchema,
+      handler: async (args) => handleVaultRules(args),
+      destructive: false,
+    }),
+    // Only stores a confirmation request or a proposal: the owner applies
+    // it (in the AI client for a restriction, in the browser otherwise).
+    defineTool({
+      name: "vault_rules_propose",
+      title: "Propose a vault rule change",
+      description:
+        'Propose ONE change to the vault path rules: {action: "add", match, mode, note?, position?}, {action: "set_mode", rule, mode} or {action: "remove", rule}, with the base from vault_rules. Nothing changes until the owner confirms: a restriction (a rule added at the end, a read-only rule, a stricter mode) in this conversation when your client can ask, else through a link; removing or loosening a rule only through a link in their browser. Never say it is done before.',
+      schema: vaultRulesProposeSchema,
+      handler: async (args) => handleVaultRulesPropose(args),
+      // Security review (lot M4): a write tool, like the other proposal
+      // tools (skill_propose, rule_add): in the "vault:write" group, never
+      // listed for Read only clients.
+      destructive: true,
+      memoryWrite: true,
+      effect: "memory",
     }),
   ],
   // Phase 50 / MCP-01: expose every .md file as an MCP resource

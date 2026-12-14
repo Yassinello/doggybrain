@@ -83,9 +83,9 @@ export const houseConnector: ConnectorManifest = {
       name: "kebab_status",
       title: "Doggybrain status",
       description:
-        "Show the state of the user's Doggybrain: active profile, number of skills, recent notes, connectors and this week's usage. Use when the user asks what their hub/assistant knows or has.",
+        "Show the state of the user's Doggybrain: active profile, number of skills, recent notes, connectors and this week's usage. Use when the user asks what their hub/assistant knows or has. With detail \"health\": each connector's status and the instance's health, read only.",
       schema: kebabStatusSchema,
-      handler: async () => handleKebabStatus(),
+      handler: async (args) => handleKebabStatus(args),
       destructive: false,
       openWorld: false,
       meta: uiToolMeta("status"),
@@ -119,9 +119,10 @@ export const houseConnector: ConnectorManifest = {
       description:
         "Read or change the user's Doggybrain settings from the conversation. " +
         'action "get": instance name, time zone and locale, AI clients (mode, profile, last seen), turned-off tools, connectors and their status with a setup link for those that need one. ' +
-        'action "propose": ONE change — instance {displayName, timezone, locale}, device {id, access, label} (an AI client: access is its mode, read = Read only, memory = Notes only, full = Acts directly, only for a client not on a profile; the profile of a client is never proposable) or tool {name, enabled}. Nothing changes: it returns a confirmation link; give it to the user, who confirms in their browser, where the change is applied. Never say it is done before. ' +
+        'action "propose": ONE change — instance {displayName, timezone, locale}, device {id, access, label} (an AI client: access is its mode, read = Read only, memory = Notes only, full = Acts directly, only for a client not on a profile), device {id, profile} (move it to another profile), device {id, tools: {add, remove}}, tool {name, enabled} or client {name, profile_id} (a new AI client). Nothing changes: it returns a confirmation link; give it to the user, who confirms in their browser, where the change is applied. Never say it is done before. ' +
+        "A restriction of a client (a weaker mode, a narrower profile, fewer tools) is confirmed in this conversation instead when your client can ask the user; anything that may give a client more is always confirmed in the browser. A new client's key is shown only to the user, in the browser: never ask for it. " +
         'action "status" {preview_id}: pending, applied, failed, rejected or expired. ' +
-        "Not offered (send the user to the dashboard): the approval mode, the admin key, tokens and connector credentials, adding or deleting clients, the approval history.",
+        "Not offered (send the user to the dashboard): the approval mode, the admin key, tokens and connector credentials, deleting clients, the approval history.",
       schema: kebabConfigSchema,
       handler: async (args) => handleKebabConfig(args),
       destructive: false,

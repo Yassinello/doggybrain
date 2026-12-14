@@ -192,14 +192,28 @@ export default async function ApprovePage({
   const { summary } = rec;
   const details = Object.entries(summary.details);
 
+  // PAR-02 (CLT-03): a new AI client asked for from a conversation.
+  const isClient =
+    isConfig &&
+    typeof rec.payload.change === "object" &&
+    rec.payload.change !== null &&
+    "client" in rec.payload.change;
   if (isConfig) {
     return (
       <Shell>
-        <PageHeader
-          status="Confirmation needed"
-          title="Your assistant proposes a settings change"
-          body="Nothing has changed yet. If you approve, exactly this change is applied right away."
-        />
+        {isClient ? (
+          <PageHeader
+            status="Confirmation needed"
+            title="An AI client asked to create this client"
+            body="Nothing has been created yet. If you approve, the client is created with exactly these settings and its key is shown once, on this page only. Refuse if you did not ask for it."
+          />
+        ) : (
+          <PageHeader
+            status="Confirmation needed"
+            title="Your assistant proposes a settings change"
+            body="Nothing has changed yet. If you approve, exactly this change is applied right away."
+          />
+        )}
 
         <dl className="mx-6 md:mx-10 border-t border-border">
           <Row label="Change">
@@ -225,7 +239,7 @@ export default async function ApprovePage({
           // failed midway) can be approved again: it applies once.
           status="pending"
           minutesLeft={minutesLeft(rec)}
-          kind="config"
+          kind={isClient ? "client" : "config"}
         />
       </Shell>
     );
@@ -321,13 +335,23 @@ async function ConfirmationPage({
   }
   const n = rec.items.length;
   const hoursLeft = Math.max(0, Math.ceil((Date.parse(rec.expiresAt) - Date.now()) / 3600000));
+  // Lot M4: restrictions of what AI clients may do (B1 tightenings).
+  const rights = rec.items.every((i) => i.kind === "config");
   return (
     <Shell>
-      <PageHeader
-        status="Confirmation needed"
-        title={`Your AI client asks to change ${n === 1 ? "one thing" : `${n} things`} in your brain`}
-        body="Nothing has changed yet. Read each item, uncheck what you do not want, then approve: exactly the checked items are applied, once. Each change keeps the previous version and can be undone."
-      />
+      {rights ? (
+        <PageHeader
+          status="Confirmation needed"
+          title={`Your AI client asks to restrict ${n === 1 ? "one setting" : `${n} settings`}`}
+          body="Nothing has changed yet. Read each item, uncheck what you do not want, then approve: exactly the checked items are applied, once. A restriction can be lifted again in your dashboard."
+        />
+      ) : (
+        <PageHeader
+          status="Confirmation needed"
+          title={`Your AI client asks to change ${n === 1 ? "one thing" : `${n} things`} in your brain`}
+          body="Nothing has changed yet. Read each item, uncheck what you do not want, then approve: exactly the checked items are applied, once. Each change keeps the previous version and can be undone."
+        />
+      )}
       <dl className="mx-6 md:mx-10 border-t border-border mb-6">
         <Row label="Requested by">
           <PlainText text={requesterLabel(rec.author.label)} />
