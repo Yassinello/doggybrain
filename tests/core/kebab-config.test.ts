@@ -584,12 +584,13 @@ describe("kebab_config propose", () => {
     expect(await err({ instance: { locale: "not a locale" } })).toMatch(/not a valid locale/);
     expect(await err({ instance: {} })).toMatch(/Say what to change/);
     expect(await err({ device: { id: "cccc3333", access: "full" } })).toMatch(/No AI client/);
-    // PRF-07: a client's profile is never proposable from a conversation.
+    // Lot M4 (PAR-03, revising PRF-07): a profile change names an existing
+    // profile and comes alone.
     expect(await err({ device: { id: "bbbb2222", profile: "nope" } })).toMatch(
-      /only changed by the owner, in the dashboard/
+      /No profile "nope"/
     );
-    expect(await err({ device: { id: "bbbb2222", profile: "default" } })).toMatch(
-      /only changed by the owner, in the dashboard/
+    expect(await err({ device: { id: "bbbb2222", profile: "default", label: "X" } })).toMatch(
+      /on its own/
     );
     expect(await err({ device: { id: "bbbb2222", access: "full" } })).toMatch(/Nothing to change/);
     expect(await err({ tool: { name: "made_up_tool", enabled: false } })).toMatch(/No tool/);
@@ -669,8 +670,9 @@ describe("kebab_config — applied when the owner approves on /approve", () => {
   });
 
   it("re-validates at approval: a deleted client is not changed", async () => {
-    const r = await propose({ device: { id: "bbbb2222", access: "read" } });
-    devices = devices.filter((x) => x.tokenId !== "bbbb2222");
+    // A wider mode (a narrower one is a restriction, lot M4: B1).
+    const r = await propose({ device: { id: "aaaa1111", access: "full" } });
+    devices = devices.filter((x) => x.tokenId !== "aaaa1111");
     const res = await decideInBrowser(r.confirmation_url, "approve");
     expect(res.status).toBe(422);
     const body = (await res.json()) as Record<string, unknown>;

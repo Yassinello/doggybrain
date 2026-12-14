@@ -194,9 +194,114 @@ export async function labelClients(
 
 // ── APP-10 kebab_status ──────────────────────────────────────────────
 
-export const kebabStatusSchema = {};
+export const kebabStatusSchema = {
+  detail: z
+    .enum(["health"])
+    .optional()
+    .describe(
+      "\"health\": also each connector's status (ok, needs setup, degraded, off, with a reason code and a dashboard link when it needs the owner) and the instance's health. Never a credential: the owner enters those in the dashboard."
+    ),
+};
 
-export async function handleKebabStatus(): Promise<ToolResult> {
+/** Reasons that only the owner can fix, in the dashboard (family C: a secret). */
+const OWNER_FIX = new Set(["not_configured", "token_rejected", "reconnect_needed"]);
+
+/**
+ * PAR-05 (lot M4): connectors and instance health, read only. Each status
+ * is a state and a reason CODE (src/core/connector-status.ts), never a raw
+ * message or a value; whatever needs a credential gets a link to the
+ * dashboard screen instead (family C).
+ */
+async function healthSection(view: CallerView): Promise<{
+  data: Record<string, unknown>;
+  lines: string[];
+}> {
+  const [{ resolveRegistryAsync }, { latestHealthSample }, { connectorHealth }, { dashboardLink }] =
+    await Promise.all([
+      import("@/core/registry"),
+      import("@/core/health-sample"),
+      import("@/core/connector-status"),
+      import("@/connectors/context/tools/setup"),
+    ]);
+  const [registry, sample] = await Promise.all([
+    resolveRegistryAsync(),
+    latestHealthSample().catch(() => null),
+  ]);
+  const connectors = registry
+    .filter((p) => !p.manifest.core && isConnectorAllowed(view.scope, p.manifest.id))
+    .map((p) => {
+      const s = sample?.connectors[p.manifest.id];
+      const h = connectorHealth({
+        enabled: p.enabled,
+        reason: p.reason,
+        checks: [s && sample ? { ok: s.ok, reason: s.reason, at: sample.ts } : null],
+      });
+      const needsOwner = h.state === "setup" || (h.reason !== undefined && OWNER_FIX.has(h.reason));
+      return {
+        id: p.manifest.id,
+        label: p.manifest.label,
+        state: h.state,
+        ...(h.reason ? { reason: h.reason } : {}),
+        ...(h.checkedAt ? { checked_at: new Date(h.checkedAt).toISOString() } : {}),
+        ...(needsOwner
+          ? { setup_link: dashboardLink("connectors", { connector: p.manifest.id }) }
+          : {}),
+      };
+    });
+  const lines = [
+    "",
+    "## Connectors",
+    ...connectors.map(
+      (c) =>
+        `- ${c.label}: ${c.state}${c.reason ? ` (${c.reason.replace(/_/g, " ")})` : ""}${c.setup_link ? ` — the owner fixes it in the dashboard: ${c.setup_link}` : ""}`
+    ),
+  ];
+  if (connectors.length === 0) lines.push("- none beyond the built-ins");
+  const data: Record<string, unknown> = {
+    connectors,
+    last_check: sample ? new Date(sample.ts).toISOString() : null,
+    credentials:
+      "Connector credentials, the admin key and the approval mode are set only in the dashboard: give the owner the link, never ask for a password, token or key in the conversation.",
+  };
+  // The instance's health: for a client that sees everything.
+  if (view.full) {
+    const [{ pingKV }, { VERSION }, { getApprovalMode, getPublicOrigin }, { getRequestOrigin }] =
+      await Promise.all([
+        import("@/core/kv-store"),
+        import("@/core/version"),
+        import("@/core/approvals"),
+        import("@/core/request-context"),
+      ]);
+    const kv = await pingKV().catch(() => ({ reachable: false }));
+    let storage = "unknown";
+    try {
+      const { resolveVaultBackendKind } = await import("@/connectors/vault/lib/select");
+      storage = resolveVaultBackendKind().kind;
+    } catch {
+      // silent-swallow-ok: the storage kind is informative only.
+    }
+    const origin = getRequestOrigin() ?? getPublicOrigin();
+    const healthLink = `${origin}/config?tab=settings&section=health`;
+    data.instance = {
+      version: VERSION,
+      kv_reachable: kv.reachable,
+      vault_storage: storage,
+      approval_mode: getApprovalMode(),
+      health_link: healthLink,
+    };
+    lines.push(
+      "",
+      "## Instance",
+      `- Version ${VERSION}, settings store ${kv.reachable ? "reachable" : "NOT reachable"}, vault storage: ${storage}, approvals: ${getApprovalMode()}`,
+      `- Details (logs, deep check): ${healthLink}`
+    );
+  }
+  return { data, lines };
+}
+
+export async function handleKebabStatus(
+  args: { detail?: "health" | undefined } = {}
+): Promise<ToolResult> {
   const view = callerView();
   const [profile, skills, packs, rawWeek] = await Promise.all([
     profileSummary(),
@@ -236,6 +341,11 @@ export async function handleKebabStatus(): Promise<ToolResult> {
         .map((s) => `${s.name} (${s.count})`)
         .join(", ")}`
     );
+  }
+  // PAR-05: only when asked, so the default answer is unchanged.
+  if (args.detail === "health") {
+    const health = await healthSection(view);
+    return result([...lines, ...health.lines].join("\n"), { ...data, health: health.data });
   }
   return result(lines.join("\n"), data);
 }

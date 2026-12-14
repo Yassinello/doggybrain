@@ -63,6 +63,7 @@ exports[`AGT-13 — chief-of-staff preset > AGT-13 — the materialized list is 
   "vault_list",
   "vault_read",
   "vault_recent",
+  "vault_rules",
   "vault_search",
   "vault_stats",
   "vault_write",

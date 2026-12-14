@@ -30,6 +30,8 @@ const VAULT_WRITE_TOOLS = [
  */
 const NOT_VAULT_WRITES: Record<string, string> = {
   skill_propose: "proposes a skill (KV), writes no note",
+  vault_rules_propose:
+    "changes the vault path rules (KV) once the owner confirmed, writes no note",
   skill_template_install: "installs a skill (KV), writes no note",
   skill_save: "saves a skill (KV) once the owner confirmed, writes no note",
   skill_delete: "moves a skill to the KV trash once the owner confirmed, writes no note",

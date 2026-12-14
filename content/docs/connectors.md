@@ -69,7 +69,7 @@ Tokens for each account are stored separately in tenant-scoped KV (never an env 
 
 Required: nothing. The vault is active on every instance.
 
-Two storage backends, same 14 tools and the same `vault://` resources:
+Two storage backends, same 16 tools and the same `vault://` resources:
 
 - **KV (default)** — without GitHub credentials, notes live in the instance's KV store (Upstash, or the filesystem KV in Docker / `npm run dev`): one key per note (`vault:note:<path>`) plus an index (`vault:index`: title, date, size, outgoing `[[links]]`). Limits: 256 KB per note and 5,000 notes; above 50 MB in total, `vault_write` and `vault_stats` add a warning. Search matches titles first, then contents, ignoring accents and case, and is capped (`truncated: true` when the content scan stopped early). `vault_recent` is ordered by modification date; `vault_backlinks` and `vault_due` read only the notes the index points at.
 - **GitHub (Obsidian)** — set `GITHUB_PAT` and `GITHUB_REPO` (`owner/repo`; optionally `GITHUB_BRANCH`, default `main`). The connector reads and writes the repo through the GitHub Contents API; every write is a commit (a move and a `vault_batch_write` are one commit each, through the Git Data API). Create a private repo and push your Obsidian vault to it.
@@ -115,6 +115,8 @@ Selection: `github` when both `GITHUB_PAT` and `GITHUB_REPO` are set, otherwise 
 - **`vault_move` on GitHub is one commit** (no copy left behind if something fails midway, no more `partial_move` there; a repository too large to be listed in one request falls back to the copy-then-delete of before). The single tools keep one commit per call.
 
 Notes carry a `provenance` in their frontmatter: `save_article` writes `provenance: external` (plus `source: <url>`), `vault_write` / `vault_append` add `provenance: assistant` when the note has none, and notes without the field count as `user`. An existing value is never overwritten. `vault_search` shows the provenance of each result; `vault_list` does not.
+
+**Path rules from the conversation** (MCP first, lot M4): `vault_rules` shows the instance's path rules and the client's profile's, and tests a path ("can this client write here?"). `vault_rules_propose` changes one rule: adding a rule at the end, a `read-only` rule or a stricter mode is a restriction the owner may confirm in the conversation; removing or loosening a rule is confirmed in the browser only. A rule about a folder hidden from the client is never shown or changed from there.
 
 ## Facts (memory)
 

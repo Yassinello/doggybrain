@@ -33,6 +33,7 @@ Every author of a commit in the pull request must sign, so commit with an e-mail
 - [Connector Ideas Wanted](#connector-ideas-wanted)
 - [Architecture Overview](#architecture-overview)
 - [Adding a Tool](#adding-a-tool)
+- [Dashboard features ship with their MCP tool](#dashboard-features-ship-with-their-mcp-tool)
 - [Adding a Connector (step by step)](#adding-a-connector-step-by-step)
 - [Custom Connector (personal tools)](#custom-connector-for-your-own-tools)
 - [Writing Tests](#writing-tests)
@@ -100,7 +101,7 @@ src/
   core/           ← Framework-level code (types, registry, config, auth, logging)
   connectors/
     google/       ← Google Workspace connector (21 tools)
-    vault/        ← Memory Vault connector (14 tools; KV or GitHub backend)
+    vault/        ← Memory Vault connector (16 tools; KV or GitHub backend)
     browser/      ← Browser Automation connector (7 tools)
     slack/        ← Slack connector (7 tools)
     notion/       ← Notion connector (6 tools)
@@ -161,6 +162,31 @@ import { myToolSchema, handleMyTool } from "./tools/my-tool";
 ```
 
 That's it. The registry picks it up automatically.
+
+---
+
+## Dashboard features ship with their MCP tool
+
+Doggybrain is MCP first: what the owner can do in the dashboard, an AI client
+can do from the conversation (`docs/specs/mcp-first-cdc.md` §2.1, §7). A pull
+request that adds or changes a dashboard feature (a sidebar tab, a Settings
+section, a screen or an action on one) ships with **one** of:
+
+- **its MCP tool**, in the right family: **A** (direct), **B1** (content or a
+  provable restriction, confirmed in the AI client or by link), **B2** (anything
+  that widens rights: a browser link confirmed with the admin session, never in
+  the client); or
+- **a C row** (dashboard only) in [`docs/MCP-PARITY.md`](./MCP-PARITY.md), with
+  the reason written in the row. Valid reasons: the action needs a secret
+  (credentials, keys), decides who can confirm anything (admin key, approval
+  mode), works on a file of the owner's computer, or is a long risky operation
+  guided on screen.
+
+Either way, update the row of the screen in `docs/MCP-PARITY.md`.
+`tests/contract/mcp-parity.test.ts` fails when a sidebar tab or a Settings
+section has no row, or when a C row has no reason. Never let a rights widening
+be confirmed inside the AI client, and never return a secret (a client key, a
+token) to it.
 
 ---
 
@@ -496,6 +522,7 @@ Pre-commit hook runs `lint-staged` + contract tests. Fix any failures before pus
 - [ ] New connector: manifest + tools + contract tests + `.env.example` docs + README update
 - [ ] New tool in existing connector: tool file + manifest entry + test coverage
 - [ ] Bug fix: description of root cause + test that would have caught it
+- [ ] Dashboard feature: ships with its MCP tool, or with a justified C row in `docs/MCP-PARITY.md`
 - [ ] No `any` in public APIs
 - [ ] Tool descriptions are generic (no personal references)
 - [ ] `npm run lint` passes

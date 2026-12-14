@@ -21,7 +21,9 @@
  *
  * Settings changes proposed by `kebab_config` are applied right here on
  * approve (the stored change, re-validated now, once); see
- * src/core/config-proposals.ts. Every other tool's preview is only
+ * src/core/config-proposals.ts. Lot M4 (PAR-02): approving a new AI client
+ * answers its key in `client.token`, to this browser session only, once
+ * (`Cache-Control: no-store`); it is stored nowhere else. Every other tool's preview is only
  * unlocked, as before, and executed by the tool's next call.
  */
 import { NextResponse } from "next/server";
@@ -133,6 +135,25 @@ async function postHandler(ctx: PipelineContext): Promise<Response> {
   const run = async (): Promise<Response> => {
     if (await isConfigProposal(id)) {
       const r = await decideConfigProposal(id, decision);
+      if (r.ok && r.created) {
+        // PAR-02 (CLT-02): the new client's key, to this browser session
+        // only, once: it is stored nowhere (the client entry keeps its hash)
+        // and never reaches the AI client, the outcome or the Activity.
+        return NextResponse.json(
+          {
+            ok: true,
+            status: r.status,
+            message: r.message,
+            client: {
+              token: r.created.token,
+              client_id: r.created.tokenId,
+              label: r.created.label,
+              profile_id: r.created.profileId,
+            },
+          },
+          { headers: { "Cache-Control": "no-store" } }
+        );
+      }
       if (r.ok) return NextResponse.json({ ok: true, status: r.status, message: r.message });
       const status = r.error === "not_found" ? 404 : r.error === "apply_failed" ? 422 : 409;
       return NextResponse.json(

@@ -54,6 +54,7 @@ import {
   IN_CLIENT_WINDOW_SECONDS,
   askInClientForm,
   canAskInClient,
+  canConfirmInClient,
   confirmsInClient,
   field,
   inClientRetry,
@@ -67,6 +68,7 @@ import { getSigningSecret } from "./signing-secret";
 import { getCallerMeta, type CallerMeta } from "./token-scope";
 import type { ToolResult } from "./types";
 import type { RuleScope } from "./permanent-rules";
+import type { ConfigChange } from "./config-proposals";
 
 // ── limits ───────────────────────────────────────────────────────────
 
@@ -113,7 +115,13 @@ export type ConfirmationItem =
    */
   | { kind: "rule_add"; rule: { text: string; scope: RuleScope } }
   | { kind: "rule_remove"; id: string; base: string }
-  | { kind: "rule_update"; id: string; base: string; text?: string; active?: boolean };
+  | { kind: "rule_update"; id: string; base: string; text?: string; active?: boolean }
+  /**
+   * Lot M4 (PAR-03, PAR-04): a change of rights that was a provable
+   * TIGHTENING when asked (a client's weaker mode, narrower profile, fewer
+   * tools; a stricter vault rule). Applied only if it still is one.
+   */
+  | { kind: "config"; change: ConfigChange };
 
 /** What the owner reads for one item: a title and the full text, never cut. */
 export interface ShownItem {
@@ -231,6 +239,8 @@ function itemTarget(item: ConfirmationItem): string {
     case "rule_remove":
     case "rule_update":
       return `rule ${item.id}`;
+    case "config":
+      return `settings ${Object.keys(item.change)[0] ?? "change"}`;
   }
 }
 
@@ -711,8 +721,12 @@ export async function applyWithoutConfirmation(input: {
 /** The elicitation message: every item in full, quoted line by line. */
 export function confirmationMessage(rec: ConfirmationRequest): string {
   const n = rec.items.length;
+  // Lot M4: a request of rights restrictions only (B1 tightenings).
+  const rights = rec.items.every((i) => i.kind === "config");
   const lines: string[] = [
-    `Doggybrain: the AI client ${field(rec.author.label)} asks you to confirm ${n} change${n === 1 ? "" : "s"} to your brain.`,
+    rights
+      ? `Doggybrain: the AI client ${field(rec.author.label)} asks you to confirm ${n} restriction${n === 1 ? "" : "s"} of what AI clients may do.`
+      : `Doggybrain: the AI client ${field(rec.author.label)} asks you to confirm ${n} change${n === 1 ? "" : "s"} to your brain.`,
     `Source (as the AI client says): ${field(rec.source)}`,
   ];
   rec.shown.forEach((s, i) => {
@@ -723,7 +737,9 @@ export function confirmationMessage(rec: ConfirmationRequest): string {
   });
   lines.push(
     "",
-    "Uncheck what you do not want, then approve the checked items. Decline to cancel everything: nothing is written until you approve. Each change keeps the previous version and can be undone."
+    rights
+      ? "Uncheck what you do not want, then approve the checked items. Decline to cancel everything: nothing changes until you approve. A restriction can be lifted again in your dashboard."
+      : "Uncheck what you do not want, then approve the checked items. Decline to cancel everything: nothing is written until you approve. Each change keeps the previous version and can be undone."
   );
   return lines.join("\n");
 }
@@ -834,6 +850,12 @@ export async function requestConfirmation(input: {
   source: string;
   /** A decision on this client's own proposal: link only. */
   linkOnly?: boolean;
+  /**
+   * Lot M4: every item is a provable tightening of rights (B1): the tool's
+   * own exclusion from in-client questions (`NEVER_IN_CLIENT_TOOLS`, which
+   * guards its B2 previews) does not apply to this request.
+   */
+  rightsTightening?: boolean;
 }): Promise<ToolResult> {
   const meta = getCallerMeta();
   const retry = inClientRetry();
@@ -845,7 +867,7 @@ export async function requestConfirmation(input: {
 
   const why = rec.linkOnly
     ? "a client never decides its own proposals in the conversation"
-    : !canAskInClient(input.tool, meta)
+    : !(input.rightsTightening ? canConfirmInClient(meta) : canAskInClient(input.tool, meta))
       ? null
       : confirmationMessage(rec).length > IN_CLIENT_MAX_CHARS
         ? `too long to show in full in the conversation (over ${IN_CLIENT_MAX_CHARS} characters)`

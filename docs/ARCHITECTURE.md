@@ -21,7 +21,7 @@ Open-source personal MCP server framework. Ships 100+ pre-built tools across 20 
 ```
 src/core/                        — Framework: types, registry, config, auth, logging, events, tracing
 src/connectors/google/manifest.ts        — Google Workspace connector (21 tools)
-src/connectors/vault/manifest.ts          — Memory Vault connector (14 tools; `VaultBackend` = KV or GitHub, see lib/select.ts)
+src/connectors/vault/manifest.ts          — Memory Vault connector (16 tools; `VaultBackend` = KV or GitHub, see lib/select.ts)
 src/connectors/browser/manifest.ts        — Browser Automation connector (7 tools)
 src/connectors/slack/manifest.ts          — Slack connector (7 tools)
 src/connectors/notion/manifest.ts         — Notion connector (6 tools)

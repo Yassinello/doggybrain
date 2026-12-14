@@ -880,9 +880,11 @@
     "pack": "house",
     "schemaKeys": [
       "action",
+      "client",
       "device",
       "instance",
       "preview_id",
+      "source",
       "tool"
     ],
     "destructive": false,
@@ -911,7 +913,9 @@
   {
     "name": "kebab_status",
     "pack": "house",
-    "schemaKeys": [],
+    "schemaKeys": [
+      "detail"
+    ],
     "destructive": false,
     "annotations": {
       "title": "Doggybrain status",
@@ -2147,6 +2151,40 @@
       "title": "Recent notes",
       "readOnlyHint": true,
       "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "vault_rules",
+    "pack": "vault",
+    "schemaKeys": [
+      "path",
+      "profile_id"
+    ],
+    "destructive": false,
+    "annotations": {
+      "title": "Vault path rules",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "vault_rules_propose",
+    "pack": "vault",
+    "schemaKeys": [
+      "base",
+      "change",
+      "level",
+      "profile_id",
+      "source"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Propose a vault rule change",
+      "readOnlyHint": false,
+      "destructiveHint": true,
       "openWorldHint": false
     }
   },
