@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.42](https://github.com/Yassinello/doggybrain/compare/v0.1.41...v0.1.42) (2026-12-14)
+
+
+### Features
+
+* **skills:** confirm skills and proposals from the conversation (MCP first, lot M1) ([#152](https://github.com/Yassinello/doggybrain/issues/152)) ([543eb98](https://github.com/Yassinello/doggybrain/commit/543eb98d5fd254e44899cbf2322575c0bd83def1))
+
 ## [0.1.41](https://github.com/Yassinello/doggybrain/compare/v0.1.40...v0.1.41) (2026-12-06)
 
 
