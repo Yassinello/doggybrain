@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.43](https://github.com/Yassinello/doggybrain/compare/v0.1.42...v0.1.43) (2026-12-14)
+
+
+### Features
+
+* **context:** permanent rules for every AI client (MCP first, lot M2) ([#154](https://github.com/Yassinello/doggybrain/issues/154)) ([b8ebc10](https://github.com/Yassinello/doggybrain/commit/b8ebc10101b281249d27c15ed4bcec232d45b2b3))
+
 ## [0.1.42](https://github.com/Yassinello/doggybrain/compare/v0.1.41...v0.1.42) (2026-12-14)
 
 
