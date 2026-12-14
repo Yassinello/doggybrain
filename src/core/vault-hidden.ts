@@ -17,10 +17,20 @@
  * request, when the tenant header reaches the root's vault (a GitHub
  * repository set in the host's environment). Read fresh on each tool call that lists notes (no
  * process cache).
+ *
+ * Lot M3 (AUD-04, owner's decision 8): the usage audit reports
+ * (`<systemDir>audits/`, `auditsDirOf`) describe the owner's habits. They
+ * are hidden the same way from EVERY AI client, in every namespace (a
+ * tenant's own vault included): gone from search, recent notes, listings
+ * and the `vault://` listing; a read by explicit path is framed as agent
+ * content. The owner's dashboard is unscoped and sees them; the client
+ * that runs an audit gets the previous one from `audit_propose` (server
+ * side), never by listing the folder.
  */
 import { getCurrentTenantId } from "./request-context";
 import { listBrainProfiles, type BrainProfile } from "./brain-profiles";
 import { normalizeZoneFolder } from "./vault-zones";
+import { auditsDirOf, type VaultLayout } from "./vault-layout";
 import { vaultSharedWithRoot } from "./vault-rules-store";
 
 /** The folders a profile hides (normalised), or [] when the option is off. */
@@ -55,5 +65,29 @@ export async function hiddenFoldersFor(callerProfileId: string | null | undefine
     if (callerProfileId && p.id === callerProfileId) continue;
     for (const f of hiddenFoldersOfProfile(p)) if (!out.includes(f)) out.push(f);
   }
+  return out;
+}
+
+/** Lot M3 (AUD-04): the audit report folders of these layouts (both ends of a reorganisation). */
+export function auditsFoldersOf(layouts: readonly Pick<VaultLayout, "systemDir">[]): string[] {
+  const out: string[] = [];
+  for (const l of layouts) {
+    try {
+      const f = normalizeZoneFolder(auditsDirOf(l));
+      if (!out.includes(f)) out.push(f);
+    } catch {
+      // silent-swallow-ok: a layout whose folder cannot be normalised hides nothing more.
+    }
+  }
+  return out;
+}
+
+/** Everything hidden from an AI client: other profiles' work folders and the audit reports. */
+export async function callerHiddenFolders(
+  callerProfileId: string | null | undefined,
+  layouts: readonly Pick<VaultLayout, "systemDir">[]
+): Promise<string[]> {
+  const out = await hiddenFoldersFor(callerProfileId);
+  for (const f of auditsFoldersOf(layouts)) if (!out.includes(f)) out.push(f);
   return out;
 }

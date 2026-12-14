@@ -47,6 +47,7 @@ const EXPECTED = [
   "handoff",
   "chief-of-staff-brief",
   "chief-of-staff-review",
+  "usage-audit",
 ];
 
 /** Tools a template may reference (spec RIT-01) — anything else must be optional. */
@@ -70,6 +71,10 @@ const GENERIC_TOOLS = new Set([
   "vault_due",
   "brain_proposals",
   "skill_propose",
+  // Lot M3 (AUD-01): the usage audit fetches its bundled script and, when
+  // audit_propose is missing, falls back to the M1 write tool.
+  "skill_read_file",
+  "skill_save",
 ]);
 
 let tmpDir = "";
@@ -97,7 +102,7 @@ afterEach(async () => {
 });
 
 describe("template loader (RIT-01/02)", () => {
-  it("finds the 8 ritual templates, in display order", () => {
+  it("finds the 9 templates (8 rituals and the usage audit), in display order", () => {
     expect(listSkillTemplates().map((t) => t.name)).toEqual(EXPECTED);
   });
 
@@ -110,6 +115,21 @@ describe("template loader (RIT-01/02)", () => {
     for (const src of SKILL_TEMPLATE_SOURCES) {
       const onDisk = readFileSync(path.join(TEMPLATES_DIR, src.folder, "SKILL.md"), "utf-8");
       expect(src.skillMd, `${src.folder}/SKILL.md is stale in templates.generated.ts`).toBe(onDisk);
+      // Bundled files (lot M3): every file next to SKILL.md, byte for byte.
+      const dir = path.join(TEMPLATES_DIR, src.folder);
+      const files = (
+        readdirSync(dir, { recursive: true, withFileTypes: true }) as import("node:fs").Dirent[]
+      )
+        .filter((d) => d.isFile())
+        .map((d) => path.relative(dir, path.join(d.parentPath, d.name)).split(path.sep).join("/"))
+        .filter((p) => p !== "SKILL.md")
+        .sort();
+      expect(Object.keys(src.files ?? {}).sort(), `${src.folder} bundled files`).toEqual(files);
+      for (const f of files) {
+        expect(src.files?.[f], `${src.folder}/${f} is stale`).toBe(
+          readFileSync(path.join(dir, f), "utf-8")
+        );
+      }
     }
   });
 
@@ -338,6 +358,7 @@ describe("template install (RIT-02/03/04)", () => {
         "weekly_review",
         "chief_of_staff_brief",
         "chief_of_staff_review",
+        "usage_audit",
       ].sort()
     );
   });

@@ -6,7 +6,10 @@ import { DEFAULT_PROFILE, listProfiles } from "@/core/profiles";
 import { getPublicOrigin } from "@/core/approvals";
 import { toMsg } from "@/core/error-utils";
 import { installSkillTemplate, templateCatalog } from "@/connectors/skills/lib/templates";
-import { isUnattendedTemplate } from "@/connectors/skills/lib/unattended-templates";
+import {
+  isOfferedAsRitual,
+  isOnDemandTemplate,
+} from "@/connectors/skills/lib/unattended-templates";
 import { listConnectorStatuses, type ConnectorStatus } from "@/core/config-proposals";
 import { readActiveProfile } from "./my-context";
 import { recordAuditEvent } from "@/core/audit";
@@ -40,6 +43,31 @@ export const SETUP_STEPS = [
 export type SetupStep = (typeof SETUP_STEPS)[number];
 
 const STATE_KEY = "onboarding:state";
+
+/**
+ * Lot M3 (AUD-06): the owner refused the usage audit offered after the
+ * rituals: it is never offered again (whatever the profile). They can still
+ * start it by saying "audit my usage".
+ */
+export const AUDIT_DECLINED_KEY = "onboarding:auditDeclined";
+
+async function auditDeclined(): Promise<boolean> {
+  try {
+    return (await getContextKVStore().get(AUDIT_DECLINED_KEY)) !== null;
+  } catch {
+    // silent-swallow-ok: without KV the offer is simply made (it is optional).
+    return false;
+  }
+}
+
+/** AUD-06: the optional offer that follows the rituals, until the owner refuses it. */
+function auditOffer(): string[] {
+  return [
+    'Optional, once the rituals are settled: offer the usage audit, once, in one line, e.g.: "I can analyse your last two weeks of conversations with me and suggest the skills and rules that would save you the most time. Only counts and the proposals you confirm reach Doggybrain. Want that?"',
+    '- If yes: install it with skill_template_install {name: "usage-audit"}, load it with skill_load and follow it (it says what this client can read; without verified access to the history it offers a short version).',
+    '- If no: call kebab_setup with action "decline_audit": it is never offered again. The user can still start it later by saying "audit my usage".',
+  ];
+}
 
 /** KV key of the onboarding state for a bound profile (default: the caller's). */
 export function setupStateKey(profile: string | null = getCallerMeta()?.profile ?? null): string {
@@ -189,7 +217,8 @@ async function guidance(step: SetupStep, connectors: ConnectorStatus[] | null): 
       return profileGuidance(profileName);
     case "rituals": {
       // COS-04: the chief-of-staff rituals are for an Asks first client.
-      const catalog = (await templateCatalog()).filter((t) => !isUnattendedTemplate(t.id));
+      // Lot M3: the usage audit is on demand (offered below), not a ritual.
+      const catalog = (await templateCatalog()).filter((t) => isOfferedAsRitual(t.id));
       const lines = catalog.map(
         (t) => `- ${t.name} (${t.status}): ${t.summary} The user says: "${t.example}".`
       );
@@ -199,6 +228,7 @@ async function guidance(step: SetupStep, connectors: ConnectorStatus[] | null): 
         ...lines,
       ];
       if (!canWriteMemory()) out.push(readOnlyNote("install rituals"));
+      else if (!(await auditDeclined())) out.push(...auditOffer());
       out.push('Then call kebab_setup with action "complete" and step "rituals".');
       return out.join("\n");
     }
@@ -207,7 +237,9 @@ async function guidance(step: SetupStep, connectors: ConnectorStatus[] | null): 
     case "skill":
       return skillGuidance();
     case "done": {
-      const installed = (await templateCatalog()).filter((t) => t.installed);
+      const installed = (await templateCatalog()).filter(
+        (t) => t.installed && !isOnDemandTemplate(t.id)
+      );
       const first = installed[0];
       return [
         "Setup is complete.",
@@ -292,16 +324,16 @@ const CONNECTOR_AWARE: readonly SetupStep[] = ["connectors", "skill", "done"];
 
 export const kebabSetupSchema = {
   action: z
-    .enum(["status", "complete", "goto", "reset"])
+    .enum(["status", "complete", "goto", "reset", "decline_audit"])
     .optional()
     .describe(
-      "status (default): current step and instructions. complete: mark `step` done and get the next one. goto: jump to `step`. reset: start over."
+      "status (default): current step and instructions. complete: mark `step` done and get the next one. goto: jump to `step`. reset: start over. decline_audit: the user refused the usage audit (never offered again)."
     ),
   step: z.enum(SETUP_STEPS).optional().describe("The step concerned by complete / goto."),
 };
 
 export async function handleKebabSetup(args: {
-  action?: "status" | "complete" | "goto" | "reset" | undefined;
+  action?: "status" | "complete" | "goto" | "reset" | "decline_audit" | undefined;
   step?: SetupStep | undefined;
 }): Promise<ToolResult> {
   // AGT-10: setting up Doggybrain (profile, rituals, onboarding state) is
@@ -316,6 +348,16 @@ export async function handleKebabSetup(args: {
       ],
       isError: true,
     };
+  }
+  if (args.action === "decline_audit") {
+    // AUD-06: remembered for the instance (tenant); the step does not move.
+    await getContextKVStore().set(
+      AUDIT_DECLINED_KEY,
+      JSON.stringify({ at: new Date().toISOString() })
+    );
+    return text(
+      'Noted: the usage audit will not be offered again. The user can still start it at any time by saying "audit my usage". Carry on with the current step (kebab_setup, action "status").'
+    );
   }
   const action = args.action ?? "status";
   const saved = await readSetupState();

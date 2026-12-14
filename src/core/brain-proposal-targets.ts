@@ -239,6 +239,10 @@ async function applySkill(p: SkillProposal, edited: string | null): Promise<stri
   const by = `${p.author.label} (proposal)`;
   return inTenant(p.target.tenant, async () => {
     let id = p.target.skillId;
+    // Lot M3 (decision 7): a template's shipped files are never set by a proposal.
+    const { templateFilesRefusal } = await import("@/connectors/skills/lib/template-files");
+    const shipped = templateFilesRefusal(id ?? pl.name, pl.files);
+    if (shipped) throw new Error(shipped);
     if (p.target.delete) {
       // MCP-03: to the trash, restorable for 30 days.
       if (!id || !(await store.trashSkill(id, { by, source: p.source, confirmedVia: "inbox" }))) {

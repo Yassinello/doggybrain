@@ -58,6 +58,16 @@ const catalog = [
     status: "available",
     installed: false,
   },
+  {
+    id: "usage-audit",
+    name: "usage-audit",
+    title: "Usage audit",
+    description: "Use when the user says audit my usage…",
+    summary: "Finds what you ask your AI again and again.",
+    example: "Audit my usage",
+    status: "installed",
+    installed: true,
+  },
 ];
 vi.mock("@/connectors/skills/lib/templates", () => ({
   templateCatalog: async () => catalog,
@@ -251,6 +261,49 @@ describe("kebab_setup — rituals and done", () => {
     expect(line(/kebab_weekly_recap/)).toHaveLength(1);
     expect(line(/kebab_config/)).toHaveLength(1);
     expect(line(/kebab_config/)[0]).toMatch(/confirm each change in their browser/);
+  });
+});
+
+describe("kebab_setup — the usage audit offer (lot M3, AUD-06)", () => {
+  it("offers the audit once the rituals are settled, not as a ritual", async () => {
+    await handleKebabSetup({ action: "goto", step: "rituals" });
+    const text = t(await handleKebabSetup({}));
+    expect(text).not.toMatch(/- usage-audit \(/);
+    expect(text).toContain("I can analyse your last two weeks of conversations with me");
+    expect(text).toContain('skill_template_install {name: "usage-audit"}');
+    expect(text).toContain('action "decline_audit"');
+    expect(text).toContain('"audit my usage"');
+    // The offer comes after the rituals and before the step's end.
+    expect(text.indexOf("morning-brief")).toBeLessThan(text.indexOf("I can analyse"));
+    expect(text.indexOf("I can analyse")).toBeLessThan(text.indexOf('step "rituals"'));
+  });
+
+  it("refused: never offered again, and the step does not move", async () => {
+    await handleKebabSetup({ action: "goto", step: "rituals" });
+    const r = t(await handleKebabSetup({ action: "decline_audit" }));
+    expect(r).toMatch(/will not be offered again/);
+    expect(r).toContain('"audit my usage"');
+    expect((await readSetupState()).step).toBe("rituals");
+    const text = t(await handleKebabSetup({}));
+    expect(text).toMatch(/Morning brief/);
+    expect(text).not.toContain("I can analyse");
+    // Not after a reset either.
+    await handleKebabSetup({ action: "reset" });
+    await handleKebabSetup({ action: "goto", step: "rituals" });
+    expect(t(await handleKebabSetup({}))).not.toContain("I can analyse");
+  });
+
+  it("a read-only client is not offered the audit", async () => {
+    caller.meta = { profile: null, writeAllowed: false };
+    await handleKebabSetup({ action: "goto", step: "rituals" });
+    const text = t(await handleKebabSetup({}));
+    expect(text).toMatch(/cannot install rituals/);
+    expect(text).not.toContain("I can analyse");
+  });
+
+  it("the end of the setup never suggests the audit as the ritual to try", async () => {
+    await handleKebabSetup({ action: "goto", step: "done" });
+    expect(t(await handleKebabSetup({}))).not.toContain('Try it: say "Audit my usage"');
   });
 });
 

@@ -100,6 +100,7 @@ const PROPOSAL_TOOL_CONNECTORS: Readonly<Record<string, string>> = {
   rule_remove: "context",
   rule_update: "context",
   brain_proposals_decide: "context",
+  audit_propose: "context",
   memory_remember: "memory",
 };
 

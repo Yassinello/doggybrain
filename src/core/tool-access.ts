@@ -205,6 +205,8 @@ export const PROPOSAL_BACKED_TOOLS: ReadonlySet<string> = new Set([
   "rule_add",
   "rule_remove",
   "rule_update",
+  // Lot M3 (AUD-05): the audit's proposals, one B1 batch or Inbox proposals.
+  "audit_propose",
 ]);
 
 /**

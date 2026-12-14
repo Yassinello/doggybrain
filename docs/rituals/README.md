@@ -13,6 +13,8 @@ Rituals are ready-made skills for the things that come back every day or every w
 | [Chief of staff brief](chief-of-staff-brief.md)   | run by the assistant's schedule, 9:00 daily | profile, calendar, mail, `vault_due`, its state, proposals | nothing (a message)    |
 | [Chief of staff review](chief-of-staff-review.md) | run by the assistant's schedule, Monday     | its journal, profile, facts                                | proposals only         |
 
+On demand, not a ritual: the [usage audit](usage-audit.md) (“audit my usage”) finds what you ask your AI again and again and proposes skills and rules, confirmed in one batch.
+
 ## Install
 
 - **From your AI client**: say “Set up my Doggybrain”; step 3 suggests the rituals that fit your week. Or ask for one directly (`skill_template_install { name: "morning-brief" }`).

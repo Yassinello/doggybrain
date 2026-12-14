@@ -45,7 +45,7 @@ const EXPECTED = [
   "handoff",
 ];
 /** COS-04: the dashboard catalogue also lists the unattended rituals. */
-const EXPECTED_ALL = [...EXPECTED, "chief-of-staff-brief", "chief-of-staff-review"];
+const EXPECTED_ALL = [...EXPECTED, "chief-of-staff-brief", "chief-of-staff-review", "usage-audit"];
 
 let tmpDir = "";
 beforeEach(async () => {

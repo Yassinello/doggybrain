@@ -97,6 +97,10 @@ async function applySkillSave(
   const { toKebabId } = await import("@/connectors/skills/lib/bundle");
   const s = item.skill;
   const id = s.skillId ?? toKebabId(s.name);
+  // Lot M3 (decision 7): a template's shipped files are set by skill_template_install only.
+  const { templateFilesRefusal } = await import("@/connectors/skills/lib/template-files");
+  const shipped = templateFilesRefusal(id, s.files);
+  if (shipped) return { outcome: "failed", event: "skill_saved", message: shipped };
   const existing = await store.getSkill(id);
   if (s.skillId === null) {
     if (existing) return skillConflict(s.name, id, "the save expected a new skill");
