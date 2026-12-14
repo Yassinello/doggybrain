@@ -18,7 +18,7 @@ export interface ActivityEvent {
   id: string;
   deviceId: string;
   at: string;
-  kind: "tool_call" | "approval" | "proposal" | "egress";
+  kind: "tool_call" | "approval" | "proposal" | "egress" | "confirmation";
   tool?: string;
   effect?: string;
   outcome: string;
@@ -46,7 +46,14 @@ export interface ActivityRow {
 }
 
 /** Tools that, for an Asks first client, only create a proposal. */
-const PROPOSING_TOOLS = new Set(["my_context_update", "skill_propose", "memory_remember"]);
+const PROPOSING_TOOLS = new Set([
+  "my_context_update",
+  "skill_propose",
+  "memory_remember",
+  "skill_save",
+  "skill_delete",
+  "skill_restore",
+]);
 
 /** A legacy call and its proposal event are recorded within this window. */
 const SAME_CALL_MS = 10_000;
@@ -78,6 +85,33 @@ const PREVIEW_LABEL: Record<PreviewStatus, [string, OutcomeTone]> = {
   consumed: ["Sent", "ok"],
   rejected: ["Refused", "off"],
   expired: ["Expired", "off"],
+};
+
+/** MCP-01: the outcomes of a confirmation request and of its items. */
+const CONFIRMATION_LABEL: Record<string, [string, OutcomeTone]> = {
+  created: ["Waiting for you", "wait"],
+  confirmed: ["Confirmed", "ok"],
+  declined: ["Declined", "off"],
+  expired: ["Expired", "off"],
+  applied: ["Done", "ok"],
+  conflict: ["Conflict", "warn"],
+};
+
+/** MCP-01: what an applied item did (its audit `reason`), as the end of a sentence. */
+const CONFIRMATION_PHRASES: Record<string, string> = {
+  skill_saved: "saved a skill",
+  skill_deleted: "moved a skill to the trash",
+  skill_restored: "restored a skill",
+  proposal_decided: "decided a proposal",
+  template_installed: "installed a skill template",
+};
+
+/** MCP-01: how a confirmation was given (`channel`). */
+const CONFIRMED_VIA: Record<string, string> = {
+  client: " (you confirmed in the AI client)",
+  link: " (you confirmed in the browser)",
+  setting: " (saved without asking, per the profile)",
+  template: " (a Doggybrain template)",
 };
 
 const DECISION_LABEL: Record<string, string> = {
@@ -124,6 +158,11 @@ export function outcomeLabel(
     if (o === "conflict") return { label: "Conflict", tone: "warn" };
   }
   if (ev.kind === "egress" && o === "reached") return { label: "Reached", tone: "ok" };
+  // MCP-01: a confirmation request and the items it applied.
+  if (ev.kind === "confirmation") {
+    const label = CONFIRMATION_LABEL[o];
+    if (label) return { label: label[0], tone: label[1] };
+  }
   return { label: o, tone: "off" };
 }
 
@@ -221,8 +260,12 @@ const TOOL_PHRASES: Record<string, [string, string?]> = {
   skill_read_file: ["read a skill file"],
   skill_templates_list: ["browsed the skill templates"],
   skill_template_install: ["installed a skill template"],
+  skill_save: ["saved a skill", "proposed a skill"],
+  skill_delete: ["deleted a skill", "proposed to delete a skill"],
+  skill_restore: ["restored a skill", "proposed to restore a skill"],
   skills_gallery: ["browsed the skills gallery"],
   brain_proposals: ["checked its proposals"],
+  brain_proposals_decide: ["decided proposals"],
   kebab_setup: ["ran the Doggybrain setup"],
   kebab_status: ["checked Doggybrain"],
   kebab_config: ["opened the Doggybrain settings"],
@@ -322,6 +365,16 @@ export function describeEvent(ev: ActivityEvent, actor: string, label?: string):
     return `${actor} proposed a change`;
   }
   if (ev.kind === "egress") return `${actor} reached ${ev.target ?? "a web host"}`;
+  if (ev.kind === "confirmation") {
+    const via = CONFIRMED_VIA[ev.channel ?? ""] ?? "";
+    if (o === "created") return `${actor} asked you to confirm a change`;
+    if (o === "confirmed") return `You confirmed a change from ${actor}${via}`;
+    if (o === "declined") return `You declined a change from ${actor}${via}`;
+    if (o === "expired") return `A change ${actor} asked you to confirm expired`;
+    if (o === "conflict") return `A change from ${actor} conflicts with a newer version`;
+    if (o === "failed") return `A change from ${actor} could not be applied`;
+    return `${actor} ${CONFIRMATION_PHRASES[ev.reason ?? ""] ?? "changed your brain"}${via}`;
+  }
   return `${actor}: ${o}`;
 }
 

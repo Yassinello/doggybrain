@@ -190,7 +190,7 @@ describe("PRP-04 — decision routes", () => {
     expect(await getProfileContent("work")).toBe("new, edited");
   });
 
-  it("PRP-04 — batch acceptance of a profile proposal is refused", async () => {
+  it("MCP-05 — batch acceptance of a profile proposal applies it (shown in full)", async () => {
     const p = await pending();
     const res = await BATCH(
       new Request(`${ORIGIN}/api/config/proposals/batch`, {
@@ -201,9 +201,9 @@ describe("PRP-04 — decision routes", () => {
         }),
       })
     );
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: "batch_not_allowed" });
-    expect((await getProposalEntry(p.id))!.decision).toBeNull();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true });
+    expect((await getProposalEntry(p.id))!.decision).toMatchObject({ status: "accepted" });
   });
 
   it("PRP-04 / PRP-07 — GET lists the queue with the current target, the conflict flag and the processed rate", async () => {

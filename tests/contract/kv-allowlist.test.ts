@@ -364,3 +364,37 @@ describe("kv-allowlist contract — derived search index", () => {
     }
   });
 });
+
+/**
+ * Lot M1 (docs/specs/mcp-first-cdc.md §3, MCP-01 / MCP-03): confirmation
+ * requests (`confirm:<id>`, `confirm:<id>:lock`) and the skill trash
+ * (`skilltrash:<id>`) are TENANT-scoped keys (`getContextKVStore()`, no
+ * allowlist entry: a confirmation of one tenant never applies in another,
+ * XMF-05). Agent state: never exported, never restored.
+ */
+describe("kv-allowlist contract — confirmations and the skill trash", () => {
+  it("confirm: and skilltrash: are tenant-scoped, never exported nor restored", async () => {
+    const { isEphemeralKey } = await import("@/core/backup");
+    const { isExcludedFromExport } = await import("@/core/full-export");
+    const { kvCategory } = await import("@/core/brain-file");
+    const { SKILL_TRASH_PREFIX } = await import("@/connectors/skills/store");
+    expect(SKILL_TRASH_PREFIX).toBe("skilltrash:");
+    for (const k of [
+      `confirm:${"a".repeat(32)}`,
+      `tenant:acme:confirm:${"a".repeat(32)}:lock`,
+      "skilltrash:meeting_prep",
+      "tenant:acme:skilltrash:meeting_prep",
+    ]) {
+      expect(isEphemeralKey(k), k).toBe(true);
+      expect(isExcludedFromExport(k), k).toBe(true);
+      expect(kvCategory(k), k).toBeNull();
+    }
+    const projectRoot = join(__dirname, "..", "..");
+    const src = readFileSync(join(projectRoot, "src/core/confirmations.ts"), "utf-8");
+    expect(src).toContain("getContextKVStore");
+    for (const file of ["src/core/confirmations.ts", "src/core/confirmation-items.ts"]) {
+      const text = readFileSync(join(projectRoot, file), "utf-8");
+      expect(/(?<![.\w])getKVStore\s*\(/.test(text), file).toBe(false);
+    }
+  });
+});

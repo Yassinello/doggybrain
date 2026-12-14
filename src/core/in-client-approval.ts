@@ -80,6 +80,17 @@ export function approvalChannelOf(meta: CallerMeta | null | undefined): Approval
   return meta.approvalChannel === "inbox" ? "inbox" : "client";
 }
 
+/**
+ * MCP-07 (docs/specs/mcp-first-cdc.md §2.2): whether this client may be
+ * asked to confirm anything in its own UI — its profile approves in the
+ * client (`approvalChannelOf`) AND the owner did not turn off "Confirm in
+ * this client" for it (`confirmInClient: false` on the client entry).
+ * Default on: a client without the field is unchanged.
+ */
+export function confirmsInClient(meta: CallerMeta | null | undefined): boolean {
+  return approvalChannelOf(meta) === "client" && meta?.confirmInClient !== false;
+}
+
 // ── the per-call context, set by the transport ──────────────────────
 
 /** The slice of the SDK's handler context this module reads. */
@@ -147,33 +158,57 @@ export function canAskInClient(tool: string, meta: CallerMeta | null | undefined
     call.capable &&
     call.ask === undefined &&
     !NEVER_IN_CLIENT_TOOLS.has(tool) &&
-    approvalChannelOf(meta) === "client"
+    confirmsInClient(meta)
   );
 }
 
-/** Ask the human in the client: the transport answers this elicitation. */
-export function askInClient(message: string, requestState: string): void {
+/** A flat form of booleans, the only shape Doggybrain asks for. */
+export type InClientFormSchema = {
+  type: "object";
+  properties: Record<
+    string,
+    { type: "boolean"; title: string; description?: string; default?: boolean }
+  >;
+  required: string[];
+};
+
+/**
+ * Ask the human in the client with a form of booleans (MCP-01: one box per
+ * item of a confirmation request, plus `approve`): the transport answers
+ * this elicitation.
+ */
+export function askInClientForm(
+  message: string,
+  requestedSchema: InClientFormSchema,
+  requestState: string
+): void {
   const call = callStore.getStore();
   if (!call) return;
   call.ask = inputRequired({
     inputRequests: {
-      [IN_CLIENT_INPUT_KEY]: inputRequired.elicit({
-        message,
-        requestedSchema: {
-          type: "object",
-          properties: {
-            approve: {
-              type: "boolean",
-              title: "Approve",
-              description: "Run exactly this, once.",
-            },
-          },
-          required: ["approve"],
-        },
-      }),
+      [IN_CLIENT_INPUT_KEY]: inputRequired.elicit({ message, requestedSchema }),
     },
     requestState,
   });
+}
+
+/** Ask the human in the client: the transport answers this elicitation. */
+export function askInClient(message: string, requestState: string): void {
+  askInClientForm(
+    message,
+    {
+      type: "object",
+      properties: {
+        approve: {
+          type: "boolean",
+          title: "Approve",
+          description: "Run exactly this, once.",
+        },
+      },
+      required: ["approve"],
+    },
+    requestState
+  );
 }
 
 /**
@@ -255,7 +290,7 @@ export async function verifyInClientState(
  * renders the message as Markdown — is marked and its `<!--` escaped so it
  * stays visible.
  */
-function reveal(s: string): string {
+export function reveal(s: string): string {
   return revealSegments(s)
     .map((x) => (x.mark === "comment" ? `[hidden comment] ${x.text}` : x.text))
     .join("")
@@ -263,7 +298,7 @@ function reveal(s: string): string {
 }
 
 /** A single-line field: one line of JSON (quoted, newlines escaped), revealed. */
-function field(v: unknown): string {
+export function field(v: unknown): string {
   return reveal(oneLineJson(v));
 }
 

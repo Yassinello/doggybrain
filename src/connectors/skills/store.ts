@@ -476,7 +476,7 @@ export function setSkillFiles(
 //
 // On every create/update, the version is incremented and stored.
 
-interface SkillVersionEntry {
+export interface SkillVersionEntry {
   version: number;
   content: string;
   name: string;
@@ -484,11 +484,20 @@ interface SkillVersionEntry {
   savedAt: string;
   /** PRP-03: who wrote this version, when known (e.g. "Agent (proposal)"). */
   by?: string;
+  /** MCP-01: where the writing AI said this comes from (claimed, never verified). */
+  source?: string;
+  /** MCP-01: how the owner confirmed it (`client`, `link`, `inbox`, `setting`, `template`). */
+  confirmedVia?: string;
+  /** Lot M1 review: the tags and arguments of this version (absent on older versions). */
+  tags?: string[];
+  arguments?: Skill["arguments"];
 }
 
 /** Optional details recorded with a saved version. */
 export interface SkillVersionMetaInput {
   by?: string | undefined;
+  source?: string | undefined;
+  confirmedVia?: string | undefined;
 }
 
 interface SkillVersionMeta {
@@ -514,18 +523,24 @@ async function getVersionMeta(skillId: string): Promise<SkillVersionMeta | null>
   }
 }
 
-async function saveVersion(skill: Skill, by?: string): Promise<number> {
+async function saveVersion(skill: Skill, info: SkillVersionMetaInput = {}): Promise<number> {
   const kv = getContextKVStore();
   const meta = await getVersionMeta(skill.id);
   const nextVersion = (meta?.currentVersion ?? 0) + 1;
-  const author = (by ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const author = (info.by ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const source = (info.source ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+  const via = (info.confirmedVia ?? "").trim().slice(0, 20);
   const entry: SkillVersionEntry = {
     version: nextVersion,
     content: skill.content,
     name: skill.name,
     description: skill.description,
+    tags: [...(skill.tags ?? [])],
+    arguments: skill.arguments.map((a) => ({ ...a })),
     savedAt: new Date().toISOString(),
     ...(author ? { by: author } : {}),
+    ...(source ? { source } : {}),
+    ...(via ? { confirmedVia: via } : {}),
   };
   await kv.set(versionKey(skill.id, nextVersion), JSON.stringify(entry));
   await kv.set(versionMetaKey(skill.id), JSON.stringify({ currentVersion: nextVersion }));
@@ -577,7 +592,11 @@ export async function getSkillCurrentVersion(skillId: string): Promise<number> {
  * Rollback a skill to a previous version. Creates a new version (N+1)
  * with the old content, so the history is always append-only.
  */
-export function rollbackSkill(skillId: string, version: number): Promise<Skill | null> {
+export function rollbackSkill(
+  skillId: string,
+  version: number,
+  meta?: SkillVersionMetaInput
+): Promise<Skill | null> {
   return enqueueWrite(async () => {
     const all = await readRaw();
     const idx = all.findIndex((s) => s.id === skillId);
@@ -589,17 +608,127 @@ export function rollbackSkill(skillId: string, version: number): Promise<Skill |
     const prev = all[idx];
     if (!prev) return null;
     const now = new Date().toISOString();
+    const args = z.array(skillArgumentSchema).safeParse(entry.arguments);
     const updated: Skill = {
       ...prev,
       content: entry.content,
       name: entry.name,
       description: entry.description,
+      // Versions saved since lot M1 keep tags and arguments; older ones do not.
+      ...(Array.isArray(entry.tags) ? { tags: normalizeTags(entry.tags) } : {}),
+      ...(args.success ? { arguments: args.data } : {}),
       updatedAt: now,
     };
     all[idx] = updated;
     await writeRaw(all);
-    await saveVersion(updated);
+    await saveVersion(updated, meta ?? {});
     return updated;
+  });
+}
+
+// ── Trash (MCP-03, docs/specs/mcp-first-cdc.md §4) ──────────────────
+//
+// `skill_delete` never destroys a skill: the record, its bundled files and
+// every saved version move to ONE tenant-scoped key, `skilltrash:<id>`,
+// kept 30 days (KV TTL, re-checked on read for the filesystem backend).
+// `restoreSkillFromTrash` puts it all back and saves the restored state as
+// a new version (N+1), so the history stays append-only. Outside the
+// `skill:` prefix on purpose: deleting a skill wipes `skill:<id>:*`, and the
+// .dbrain export sorts `skill:` keys as skills.
+
+export const SKILL_TRASH_PREFIX = "skilltrash:";
+export const SKILL_TRASH_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+export interface TrashedSkill {
+  skill: Skill;
+  files: Record<string, string>;
+  versions: SkillVersionEntry[];
+  currentVersion: number;
+  deletedAt: string;
+  /** Who deleted it (version author style). */
+  by?: string;
+}
+
+function trashKey(skillId: string): string {
+  return `${SKILL_TRASH_PREFIX}${skillId}`;
+}
+
+/** A skill in the trash, or null (never there, restored, or past 30 days). */
+export async function getTrashedSkill(skillId: string): Promise<TrashedSkill | null> {
+  const raw = await getContextKVStore().get(trashKey(skillId));
+  if (!raw) return null;
+  try {
+    const t = JSON.parse(raw) as TrashedSkill;
+    if (!t || typeof t !== "object" || !t.skill || typeof t.deletedAt !== "string") return null;
+    if (Date.now() - Date.parse(t.deletedAt) > SKILL_TRASH_TTL_SECONDS * 1000) return null;
+    const parsed = skillSchema.safeParse(t.skill);
+    if (!parsed.success) return null;
+    return { ...t, skill: parsed.data };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Move a skill to the trash (30 days): the trash entry is written first,
+ * then the skill leaves the library and its `skill:<id>:*` keys are wiped.
+ * `false` when there is no such skill.
+ */
+export function trashSkill(skillId: string, meta?: SkillVersionMetaInput): Promise<boolean> {
+  return enqueueWrite(async () => {
+    const all = await readRaw();
+    const prev = all.find((s) => s.id === skillId);
+    if (!prev) return false;
+    const kv = getContextKVStore();
+    const numbers = await listSkillVersions(skillId);
+    const versions: SkillVersionEntry[] = [];
+    for (const n of numbers) {
+      const v = await getSkillVersion(skillId, n);
+      if (v) versions.push(v);
+    }
+    const author = (meta?.by ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const entry: TrashedSkill = {
+      skill: prev,
+      files: await getSkillFiles(skillId),
+      versions,
+      currentVersion: (await getVersionMeta(skillId))?.currentVersion ?? 0,
+      deletedAt: new Date().toISOString(),
+      ...(author ? { by: author } : {}),
+    };
+    await kv.set(trashKey(skillId), JSON.stringify(entry), SKILL_TRASH_TTL_SECONDS);
+    await writeRaw(all.filter((s) => s.id !== skillId));
+    const keys = await kvScanAll(kv, `skill:${skillId}:*`);
+    await Promise.all(keys.map((k) => kv.delete(k)));
+    return true;
+  });
+}
+
+/**
+ * Bring a skill back from the trash: record, files and versions, then the
+ * restored state saved as version N+1. `null` when it is not in the trash,
+ * or a skill with the same id exists again (the caller says which).
+ */
+export function restoreSkillFromTrash(
+  skillId: string,
+  meta?: SkillVersionMetaInput
+): Promise<Skill | null> {
+  return enqueueWrite(async () => {
+    const t = await getTrashedSkill(skillId);
+    if (!t) return null;
+    const all = await readRaw();
+    if (all.some((s) => s.id === skillId)) return null;
+    const kv = getContextKVStore();
+    for (const v of t.versions) {
+      await kv.set(versionKey(skillId, v.version), JSON.stringify(v));
+    }
+    await kv.set(versionMetaKey(skillId), JSON.stringify({ currentVersion: t.currentVersion }));
+    if (Object.keys(t.files).length > 0) await kv.set(filesKey(skillId), JSON.stringify(t.files));
+    const restored: Skill = { ...t.skill, updatedAt: new Date().toISOString() };
+    all.push(restored);
+    await writeRaw(all);
+    await saveVersion(restored, meta ?? {});
+    await kv.delete(trashKey(skillId));
+    return restored;
   });
 }
 
@@ -657,7 +786,7 @@ export async function createSkillVersioned(
   meta?: SkillVersionMetaInput
 ): Promise<Skill> {
   const skill = await _originalCreateSkill(input);
-  await saveVersion(skill, meta?.by);
+  await saveVersion(skill, meta ?? {});
   return skill;
 }
 
@@ -670,6 +799,6 @@ export async function updateSkillVersioned(
   meta?: SkillVersionMetaInput
 ): Promise<Skill | null> {
   const result = await updateSkill(id, patch);
-  if (result) await saveVersion(result, meta?.by);
+  if (result) await saveVersion(result, meta ?? {});
   return result;
 }

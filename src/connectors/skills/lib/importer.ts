@@ -14,6 +14,7 @@ import {
   setSkillFiles,
   updateSkillVersioned,
   type Skill,
+  type SkillVersionMetaInput,
 } from "../store";
 import {
   firstHeading,
@@ -150,33 +151,45 @@ export interface ImportResultItem {
 }
 
 /** Apply a plan. Never throws; per-item errors are reported. */
-export async function applyImport(items: ImportPlanItem[]): Promise<ImportResultItem[]> {
+export async function applyImport(
+  items: ImportPlanItem[],
+  /** MCP-08: who the saved versions are attributed to (e.g. "template via Claude"). */
+  meta: SkillVersionMetaInput = {}
+): Promise<ImportResultItem[]> {
+  const versionMeta = meta.by ? meta : undefined;
   const out: ImportResultItem[] = [];
   for (const it of items) {
     try {
       let skillId = it.id;
       if (it.action === "update") {
-        const updated = await updateSkillVersioned(it.id, {
-          name: it.title,
-          description: it.description,
-          content: it.body,
-          arguments: it.arguments,
-          tags: it.tags,
-          source: { type: "inline" },
-        });
+        const updated = await updateSkillVersioned(
+          it.id,
+          {
+            name: it.title,
+            description: it.description,
+            content: it.body,
+            arguments: it.arguments,
+            tags: it.tags,
+            source: { type: "inline" },
+          },
+          versionMeta
+        );
         if (!updated) throw new Error("skill disappeared during import");
       } else {
         // Explicit id so export → import round-trips keep the same name.
-        const created = await createSkillVersioned({
-          id: it.id,
-          name: it.title,
-          description: it.description,
-          content: it.body,
-          arguments: it.arguments,
-          tags: it.tags,
-          exposeAsTool: false,
-          source: { type: "inline" },
-        });
+        const created = await createSkillVersioned(
+          {
+            id: it.id,
+            name: it.title,
+            description: it.description,
+            content: it.body,
+            arguments: it.arguments,
+            tags: it.tags,
+            exposeAsTool: false,
+            source: { type: "inline" },
+          },
+          versionMeta
+        );
         skillId = created.id;
       }
       if (!it.keepFiles) {

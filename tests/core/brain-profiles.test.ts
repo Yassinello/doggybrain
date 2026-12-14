@@ -761,3 +761,27 @@ describe("In-client approval — the caller meta carries the profile's channel",
     expect(approvalChannelOf(callerMetaForProfile(cos))).toBe("inbox");
   });
 });
+
+describe("MCP-06 — Save skills without asking", () => {
+  it("off by default; on only outside Asks first; a mode switch to Asks first drops it", async () => {
+    const { callerMetaForProfile } = await import("@/core/token-scope");
+    const p = await createBrainProfile({ name: "Desk", mode: "full" });
+    expect(p.saveSkillsDirectly).toBeUndefined();
+    expect(callerMetaForProfile(p)).not.toHaveProperty("saveSkillsDirectly");
+    const on = await updateBrainProfile(p.id, { saveSkillsDirectly: true });
+    expect(on.saveSkillsDirectly).toBe(true);
+    expect(callerMetaForProfile(on).saveSkillsDirectly).toBe(true);
+    const cos = await createBrainProfile({ name: "Cos", mode: "assist" });
+    await expect(updateBrainProfile(cos.id, { saveSkillsDirectly: true })).rejects.toMatchObject({
+      field: "saveSkillsDirectly",
+      status: 400,
+    });
+    const switched = await updateBrainProfile(p.id, { mode: "assist" });
+    expect(switched.saveSkillsDirectly).toBeUndefined();
+    const off = await updateBrainProfile(
+      (await createBrainProfile({ name: "Desk 2", mode: "full" })).id,
+      { saveSkillsDirectly: null }
+    );
+    expect(off.saveSkillsDirectly).toBeUndefined();
+  });
+});

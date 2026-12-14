@@ -12,7 +12,8 @@
  * mode change other than to Read only, a looser tool or group rule, a rule
  * removed, a longer tool / connector / account / skill-tag list or a list
  * removed, wider vault folders, a higher budget, a longer approval, any
- * change to the vault path rules, the work folder no longer hidden). A
+ * change to the vault path rules, the work folder no longer hidden, skills
+ * saved without asking). A
  * narrowing is not listed. Pure module.
  */
 import { MODE_LABELS } from "./brain-profiles";
@@ -35,6 +36,7 @@ export interface ProfileRights {
   approvalTtlSeconds?: unknown;
   vaultRules?: unknown;
   hideWorkFolder?: unknown;
+  saveSkillsDirectly?: unknown;
 }
 
 const RULE_RANK: Record<Rule, number> = { blocked: 0, approval: 1, allow: 2 };
@@ -171,6 +173,10 @@ export function profileWidening(current: ProfileRights, incoming: ProfileRights)
   out.push(...vaultRulesWidening("Vault path rules", current.vaultRules, incoming.vaultRules));
   if (current.hideWorkFolder === true && incoming.hideWorkFolder !== true) {
     out.push("Work folder hidden from other clients: on → off");
+  }
+  // MCP-06: saving skills without asking is a widening.
+  if (current.saveSkillsDirectly !== true && incoming.saveSkillsDirectly === true) {
+    out.push("Save skills without asking: off → on");
   }
   const ttlA = typeof current.approvalTtlSeconds === "number" ? current.approvalTtlSeconds : null;
   const ttlB = typeof incoming.approvalTtlSeconds === "number" ? incoming.approvalTtlSeconds : null;

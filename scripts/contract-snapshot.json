@@ -292,6 +292,8 @@
     "name": "brain_proposals",
     "pack": "context",
     "schemaKeys": [
+      "action",
+      "confirmation_id",
       "status"
     ],
     "destructive": false,
@@ -299,6 +301,22 @@
       "title": "List brain proposals",
       "readOnlyHint": true,
       "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "brain_proposals_decide",
+    "pack": "context",
+    "schemaKeys": [
+      "items",
+      "source"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Decide brain proposals",
+      "readOnlyHint": false,
+      "destructiveHint": true,
       "openWorldHint": false
     }
   },
@@ -1613,6 +1631,23 @@
     }
   },
   {
+    "name": "skill_delete",
+    "pack": "context",
+    "schemaKeys": [
+      "base",
+      "name",
+      "source"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Delete a skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "skill_load",
     "pack": "skills",
     "schemaKeys": [
@@ -1656,6 +1691,42 @@
       "title": "Read a skill file",
       "readOnlyHint": true,
       "destructiveHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "skill_restore",
+    "pack": "context",
+    "schemaKeys": [
+      "base",
+      "name",
+      "source",
+      "version"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Restore a skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "skill_save",
+    "pack": "context",
+    "schemaKeys": [
+      "base",
+      "files",
+      "skill_md",
+      "source"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Save a skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
       "openWorldHint": false
     }
   },

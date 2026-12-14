@@ -12,7 +12,7 @@
  */
 
 import { parseFrontmatter } from "@/core/frontmatter";
-import { listSkills, type Skill } from "../store";
+import { listSkills, type Skill, type SkillVersionMetaInput } from "../store";
 import { MAX_TAGS, parseSkillMd, toKebabId } from "./bundle";
 import { applyImport, planImport } from "./importer";
 import { SKILL_TEMPLATE_SOURCES } from "./templates.generated";
@@ -172,7 +172,11 @@ export type InstallTemplateResult =
  * Idempotent: an up-to-date install is a no-op (no new version). An update
  * keeps the user's display name, bundled files and extra tags.
  */
-export async function installSkillTemplate(nameOrId: string): Promise<InstallTemplateResult> {
+export async function installSkillTemplate(
+  nameOrId: string,
+  /** MCP-08: the author of the saved version ("template via <client>"). */
+  meta: SkillVersionMetaInput = {}
+): Promise<InstallTemplateResult> {
   const t = findSkillTemplate(nameOrId);
   if (!t) return { ok: false, error: "Unknown template", status: 404 };
 
@@ -190,7 +194,7 @@ export async function installSkillTemplate(nameOrId: string): Promise<InstallTem
     return { ...it, title: match.name, tags: [...it.tags, ...extra].slice(0, MAX_TAGS) };
   });
 
-  const [result] = await applyImport(items);
+  const [result] = await applyImport(items, meta);
   if (!result) return { ok: false, error: "Nothing to install", status: 500 };
   if (result.error) return { ok: false, error: result.error, status: 500 };
   return { ok: true, id: result.id, name: result.name, action: result.action };

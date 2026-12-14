@@ -214,3 +214,67 @@ describe("POST /api/approvals/<id>", () => {
     expect((await post("not-an-id", { decision: "approve", sig })).status).toBe(404);
   });
 });
+
+describe("MCP-01 — POST /api/approvals/cfm_<id> (confirmation link)", () => {
+  async function request(tenant: string | null = null) {
+    const { createConfirmation, buildConfirmationUrl } = await import("@/core/confirmations");
+    currentTenantId = tenant;
+    const c = await createConfirmation({
+      tool: "brain_proposals_decide",
+      args: {},
+      items: [
+        {
+          kind: "proposal_decide",
+          id: "prp_0000000000000000",
+          decision: "reject",
+          payloadDigest: "0".repeat(64),
+          base: "0".repeat(64),
+        },
+      ],
+      shown: [{ title: "Refuse: something", text: "x" }],
+      source: "s",
+    });
+    const url = new URL(await buildConfirmationUrl(c.ok ? c.request.id : "", tenant));
+    currentTenantId = null;
+    if (!c.ok) throw new Error("not created");
+    return { id: c.request.id, digest: c.request.digest, sig: url.searchParams.get("sig")! };
+  }
+
+  it("refuses the admin key in an Authorization header and a bad signature", async () => {
+    const { id, digest, sig } = await request();
+    const body = { decision: "confirm", sig, digest, selected: [0] };
+    const bearer = await post(id, body, { bearer: true });
+    expect(bearer.status).toBe(403);
+    expect(await bearer.json()).toMatchObject({ error: "browser_session_required" });
+    const bad = await post(id, { ...body, sig: "0".repeat(64) });
+    expect(bad.status).toBe(403);
+    expect(await bad.json()).toMatchObject({ error: "bad_signature" });
+  });
+
+  it("refuses another digest than the page showed; decline writes nothing", async () => {
+    const { id, digest, sig } = await request();
+    const wrong = await post(id, {
+      decision: "confirm",
+      sig,
+      digest: "f".repeat(64),
+      selected: [0],
+    });
+    expect(wrong.status).toBe(409);
+    expect(await wrong.json()).toMatchObject({ error: "digest_mismatch" });
+    const declined = await post(id, { decision: "decline", sig, digest, selected: [] });
+    expect(await declined.json()).toMatchObject({ ok: true, status: "declined" });
+    const again = await post(id, { decision: "confirm", sig, digest, selected: [0] });
+    expect(await again.json()).toMatchObject({ ok: false, error: "already_decided" });
+  });
+
+  it("confirm applies the checked items once, in the tenant the link was signed for", async () => {
+    const { id, digest, sig } = await request("acme");
+    expect(
+      (await post(id, { decision: "confirm", sig, tenant: "other", digest, selected: [0] })).status
+    ).toBe(403);
+    const res = await post(id, { decision: "confirm", sig, tenant: "acme", digest, selected: [0] });
+    const data = (await res.json()) as { ok: boolean; status: string; results: { item: number }[] };
+    expect(data).toMatchObject({ ok: true, status: "confirmed" });
+    expect(data.results.map((r) => r.item)).toEqual([1]);
+  });
+});

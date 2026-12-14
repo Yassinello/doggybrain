@@ -10,6 +10,11 @@
  *
  * A settings change proposed by `kebab_config` gets its own wording: it is
  * applied as soon as the owner approves it here (no second step).
+ *
+ * MCP-01 (docs/specs/mcp-first-cdc.md §3.2, path 2): `/approve/cfm_<id>` is
+ * a confirmation request — skills or proposal decisions from an AI client.
+ * Same admin gate; its own link signature. Every item is shown in full, in
+ * plain text, with a box per item, and applied once.
  */
 import type { Metadata } from "next";
 import { headers } from "next/headers";
@@ -22,6 +27,13 @@ import { ApprovalActions } from "./approval-actions";
 import { DoggybrainLogo } from "../../components/doggybrain-logo";
 import { StatusDot } from "../../components/list-rows";
 import { requesterLabel } from "./requester-label";
+import { PlainText } from "../../config/tabs/proposals";
+import { ConfirmationActions } from "./confirmation-actions";
+import {
+  getConfirmation,
+  isConfirmationId,
+  verifyConfirmationSignature,
+} from "@/core/confirmations";
 
 export const dynamic = "force-dynamic";
 
@@ -137,6 +149,9 @@ export default async function ApprovePage({
       />
     );
   }
+
+  // MCP-01 path 2: a batch of content changes to confirm (cfm_…).
+  if (isConfirmationId(id)) return <ConfirmationPage id={id} sig={sig} tenant={tenant} />;
 
   if (!(await verifyApprovalSignature(id, tenant, sig))) {
     return (
@@ -259,6 +274,78 @@ export default async function ApprovePage({
         tenant={tenant}
         status={rec.status}
         minutesLeft={minutesLeft(rec)}
+      />
+    </Shell>
+  );
+}
+
+async function ConfirmationPage({
+  id,
+  sig,
+  tenant,
+}: {
+  id: string;
+  sig: string | null;
+  tenant: string | null;
+}) {
+  if (!(await verifyConfirmationSignature(id, tenant, sig))) {
+    return (
+      <Notice
+        title="Invalid confirmation link"
+        body="This link is incomplete or was altered. Ask the assistant again."
+      />
+    );
+  }
+  const rec = await (tenant
+    ? runWithTenant(tenant, () => getConfirmation(id))
+    : getConfirmation(id));
+  if (!rec || rec.status === "expired") {
+    return (
+      <Notice
+        title="This request has expired"
+        body="Confirmation links last 24 hours. Nothing was applied. Ask the assistant again if you still want it."
+      />
+    );
+  }
+  if (rec.status !== "pending") {
+    return (
+      <Notice
+        title={rec.status === "declined" ? "Already declined" : "Already confirmed"}
+        body={
+          rec.status === "declined"
+            ? "Nothing was written. You can go back to your conversation."
+            : `Confirmed ${rec.confirmedVia === "client" ? "in the AI client" : "here"}. You can go back to your conversation.`
+        }
+      />
+    );
+  }
+  const n = rec.items.length;
+  const hoursLeft = Math.max(0, Math.ceil((Date.parse(rec.expiresAt) - Date.now()) / 3600000));
+  return (
+    <Shell>
+      <PageHeader
+        status="Confirmation needed"
+        title={`Your AI client asks to change ${n === 1 ? "one thing" : `${n} things`} in your brain`}
+        body="Nothing has changed yet. Read each item, uncheck what you do not want, then approve: exactly the checked items are applied, once. Each change keeps the previous version and can be undone."
+      />
+      <dl className="mx-6 md:mx-10 border-t border-border mb-6">
+        <Row label="Requested by">
+          <PlainText text={requesterLabel(rec.author.label)} />
+        </Row>
+        <Row label="Source (claimed)">
+          {/* Claimed by the AI client: invisible characters are shown, never hidden. */}
+          <span className="whitespace-pre-wrap">
+            <PlainText text={rec.source} />
+          </span>
+        </Row>
+      </dl>
+      <ConfirmationActions
+        id={rec.id}
+        sig={sig!}
+        tenant={tenant}
+        digest={rec.digest}
+        items={rec.shown}
+        hoursLeft={hoursLeft}
       />
     </Shell>
   );

@@ -46,6 +46,7 @@ import { AboutYouLine, InstructionsBlock } from "./instructions";
 import { AccountsBlock, LimitsBlock, NotesBlock, SkillsBlock, VaultRulesBlock } from "./scope";
 import { ClientsBlock } from "./clients";
 import { ProfileApprovalChannel } from "../profile-approval-channel";
+import { ProfileSaveSkills } from "../profile-save-skills";
 
 const VIEWS = ["instructions", "permissions", "data", "clients"] as const;
 type DraftKey = keyof ProfilePatch;
@@ -371,6 +372,7 @@ export function ProfileEditor({ id }: { id: string }) {
               />
             </section>
             <ProfileApprovalChannel profileId={saved.id} mode={saved.mode} />
+            <ProfileSaveSkills profileId={saved.id} mode={saved.mode} />
             <section aria-labelledby="prf-tools-title">
               <h2
                 id="prf-tools-title"

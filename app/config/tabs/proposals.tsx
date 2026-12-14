@@ -44,7 +44,14 @@ export interface ProposalView {
   source: string;
   target:
     | { kind: "profile"; profile: string; storage: "inline" | "vault"; path?: string }
-    | { kind: "skill"; name: string; skillId: string | null }
+    | {
+        kind: "skill";
+        name: string;
+        skillId: string | null;
+        remoteUrl?: string;
+        /** MCP-03: the proposal moves the skill to the trash. */
+        delete?: true;
+      }
     | { kind: "fact"; subject: string; path: string; replaces: string | null };
   payload: {
     // profile
@@ -193,14 +200,17 @@ function editableText(p: ProposalView): string {
   return p.type === "profile" ? (p.payload.text ?? "") : (p.payload.body ?? "");
 }
 
-/** A fact addition: the only kind of proposal that may be accepted in a batch. */
+/**
+ * MCP-05: what may be accepted in a batch — a fact addition, a skill or a
+ * profile (shown in full once selectable), never a fact replacement nor a
+ * remote skill update.
+ */
 export function isBatchableRow(row: ProposalRow): boolean {
-  return (
-    row.status === "pending" &&
-    !row.conflict &&
-    row.proposal.target.kind === "fact" &&
-    row.proposal.target.replaces === null
-  );
+  if (row.status !== "pending" || row.conflict) return false;
+  const t = row.proposal.target;
+  if (t.kind === "fact") return t.replaces === null;
+  if (t.kind === "skill") return t.remoteUrl === undefined;
+  return true;
 }
 
 /** What the proposal changes, in one line (shared with the API's `title`). */
@@ -256,9 +266,31 @@ function TypeChip({ type }: { type: ProposalView["type"] }) {
 }
 
 /** The change, shown first (U15, U16). */
-function ProposalChange({ row, current }: { row: ProposalRow; current: ProposalRow["current"] }) {
+function ProposalChange({
+  row,
+  current,
+  expanded = false,
+}: {
+  row: ProposalRow;
+  current: ProposalRow["current"];
+  /** MCP-05: selected for a batch — the content is shown in full, never collapsed. */
+  expanded?: boolean;
+}) {
   const p = row.proposal;
   const pending = row.status === "pending";
+  if (p.target.kind === "skill" && p.target.delete) {
+    return (
+      <div className="flex flex-col gap-2" data-testid="skill-delete">
+        <p className="text-xs text-text-dim">
+          Moves this skill to the trash for 30 days (restorable with skill_restore). Its current
+          content:
+        </p>
+        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded border border-border p-2 text-[12px]">
+          <PlainText text={current?.text ?? p.payload.skillMd ?? ""} />
+        </pre>
+      </div>
+    );
+  }
   if (p.type === "fact") {
     return (
       <div className="flex flex-col gap-2">
@@ -303,7 +335,7 @@ function ProposalChange({ row, current }: { row: ProposalRow; current: ProposalR
     return (
       <div className="flex flex-col gap-2">
         <Diff label="Profile diff" lines={contextDiff(full, 2)} />
-        <details>
+        <details open={expanded}>
           <summary className="cursor-pointer text-xs text-text-dim">Show the full profile</summary>
           <div className="mt-1">
             <Diff label="Full profile" lines={full} />
@@ -343,7 +375,7 @@ function ProposalChange({ row, current }: { row: ProposalRow; current: ProposalR
           </span>
         ))}
       </div>
-      <details>
+      <details open={expanded}>
         <summary className="cursor-pointer text-xs text-text-dim">Show the diff</summary>
         <div className="mt-1 flex flex-col gap-2">
           <Diff label="SKILL.md diff" lines={full} />
@@ -473,7 +505,7 @@ export function ProposalCard({
         </div>
       </div>
 
-      <ProposalChange row={row} current={current} />
+      <ProposalChange row={row} current={current} expanded={selected === true} />
 
       <p className="text-xs break-words">
         <span className="font-medium text-text-dim">Why (source, claimed by the agent): </span>
@@ -551,14 +583,16 @@ export function ProposalCard({
               >
                 Accept
               </button>
-              <button
-                type="button"
-                className={BTN}
-                disabled={busy || hasConflict}
-                onClick={() => setEditing(true)}
-              >
-                Edit, then accept
-              </button>
+              {!(p.target.kind === "skill" && p.target.delete) && (
+                <button
+                  type="button"
+                  className={BTN}
+                  disabled={busy || hasConflict}
+                  onClick={() => setEditing(true)}
+                >
+                  Edit, then accept
+                </button>
+              )}
             </>
           )}
           <button

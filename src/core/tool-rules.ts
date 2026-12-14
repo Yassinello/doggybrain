@@ -13,6 +13,7 @@ import type { AccessLevel } from "./access-levels";
 import type { CallerMeta } from "./token-scope";
 import {
   HARD_LIMIT_TEXT,
+  OWNER_CONFIRMED_TOOLS,
   PROPOSAL_BACKED_TOOLS,
   decideToolAccess,
   effectiveRuleOf,
@@ -67,10 +68,13 @@ export function ruleViolation(
 
 /**
  * Whether a brain tool that can propose (`my_context_update`,
- * `memory_remember`, `skill_propose`) must PROPOSE its change (a proposal
- * the owner accepts in the Inbox) instead of writing: an `assist` caller, or
- * a profile whose rule for the tool is "approval" (spec §1.4, §2.3). The
- * transport never puts these tools under its own approval gate.
+ * `memory_remember`, `skill_propose`, `skill_save`, `skill_delete`,
+ * `skill_restore`) must PROPOSE its change (a proposal the owner accepts in
+ * the Inbox) instead of writing or asking in the conversation: an `assist`
+ * caller, or a profile whose rule for the tool is "approval" (spec §1.4,
+ * §2.3). For `brain_proposals_decide`, the same answer sends the decision
+ * to the Inbox. The transport never puts these tools under its own
+ * approval gate. A "Needs approval" rule wins over "Save skills directly".
  */
 export function shouldPropose(toolName: string, meta: CallerMeta | null | undefined): boolean {
   if (!meta) return false;
@@ -89,6 +93,10 @@ export function shouldPropose(toolName: string, meta: CallerMeta | null | undefi
 const PROPOSAL_TOOL_CONNECTORS: Readonly<Record<string, string>> = {
   my_context_update: "context",
   skill_propose: "context",
+  skill_save: "context",
+  skill_delete: "context",
+  skill_restore: "context",
+  brain_proposals_decide: "context",
   memory_remember: "memory",
 };
 
@@ -107,8 +115,9 @@ export function describeToolState(
   const opts = { approvalMode: ctx.approvalMode, vaultWriteZone: ctx.vaultWriteZone === true };
   const proposes =
     tool.name !== undefined &&
-    PROPOSAL_BACKED_TOOLS.has(tool.name) &&
-    (ctx.access === "assist" || applied === "approval");
+    ((PROPOSAL_BACKED_TOOLS.has(tool.name) &&
+      (ctx.access === "assist" || applied === "approval")) ||
+      (OWNER_CONFIRMED_TOOLS.has(tool.name) && applied === "approval"));
   const state: ToolRule = !decision.allowed
     ? "blocked"
     : decision.approval || (ownApproval && ctx.approvalMode === "link") || proposes

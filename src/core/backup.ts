@@ -176,6 +176,11 @@ export const EPHEMERAL_KEY_PREFIXES: readonly string[] = [
   "vault:prev:",
   // Lot B: a Google Drive batch that stopped partway (1 hour).
   "vault:batchretry:",
+  // MCP-01 (mcp-first-cdc §3): confirmation requests (24 hours, then 30
+  // days of metadata) — restoring one would replay a decision.
+  "confirm:",
+  // MCP-03: deleted skills kept 30 days for skill_restore (the trash).
+  "skilltrash:",
 ];
 
 /**

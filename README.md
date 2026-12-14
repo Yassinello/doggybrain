@@ -140,7 +140,7 @@ Details: [content/docs/skills.md](content/docs/skills.md).
 - **One profile per hat**: a **profile** is what an AI client gets from your brain: its instructions on top of About you (included by default), the apps and accounts it may use, the skills and folders it sees, and one rule per tool. Clients start on the default profile, _Chief of Staff_. Create `perso`, `work`… in _Profiles_ and move each client to one in _AI clients_. Your work laptop gets your work profile.
 - **Four modes, four leash lengths**: every profile starts from **Acts directly** (Lead dog), **Asks first** (Short leash), **Notes only** (Retriever) or **Read only** (Watchdog). Then each tool gets its own rule: **Always allow**, **Needs approval** (the request waits in your **Inbox**) or **Blocked** (the client does not even see the tool).
 - **Updated on request**: `my_context_update` lets a client add to your profile when you ask it to remember something about you.
-- **Proposed, never imposed**: a client may propose a new or changed skill with `skill_propose`, and the profile updates of a client whose profile is Asks first become proposals too. You accept, edit or reject each one in the dashboard's **Inbox**, shown as a diff with hidden characters made visible; `brain_proposals` lets the client follow its proposals.
+- **Confirmed, never imposed**: when you ask a client for a skill, `skill_save` (with `skill_delete` and `skill_restore`) shows it to you in the conversation, or gives you one link to your signed-in dashboard, and writes nothing until you confirm; every change keeps the previous version and the answer says how to undo it. A client may also propose a new or changed skill with `skill_propose`, and the profile updates of a client whose profile is Asks first become proposals too. You accept, edit or reject each one in the dashboard's **Inbox**, shown as a diff with hidden characters made visible; `brain_proposals` lets the client follow its proposals.
 
 ### 🗄️ Memory vault
 
@@ -337,16 +337,16 @@ All configuration is via environment variables. Full reference: [`.env.example`]
 
 Instance settings use the `KEBAB_*` prefix, a [legacy name](docs/LEGACY-NAMES.md) kept so existing deployments keep working (the older `MYMCP_*` spelling is still read, with one deprecation warning).
 
-| Variable                  | Default             | Description                       |
-| ------------------------- | ------------------- | --------------------------------- |
-| `KEBAB_TIMEZONE`          | `UTC`               | Timezone for date formatting      |
-| `KEBAB_LOCALE`            | `en-US`             | Locale for date/number formatting |
-| `KEBAB_DISPLAY_NAME`      | `User`              | Display name in dashboard         |
-| `KEBAB_CONTEXT_PATH`      | `System/context.md` | Path to context file in vault (default: the vault layout's) |
+| Variable                  | Default             | Description                                                                                         |
+| ------------------------- | ------------------- | --------------------------------------------------------------------------------------------------- |
+| `KEBAB_TIMEZONE`          | `UTC`               | Timezone for date formatting                                                                        |
+| `KEBAB_LOCALE`            | `en-US`             | Locale for date/number formatting                                                                   |
+| `KEBAB_DISPLAY_NAME`      | `User`              | Display name in dashboard                                                                           |
+| `KEBAB_CONTEXT_PATH`      | `System/context.md` | Path to context file in vault (default: the vault layout's)                                         |
 | `KEBAB_VAULT_SYSTEM_DIR`  | —                   | Vault layout's system folder (`_brain/`, or `/` for the root); wins over Memory → Storage → Folders |
-| `KEBAB_VAULT_BACKEND`     | auto                | Vault storage: `kv` or `github`   |
-| `KEBAB_TOOL_TIMEOUT`      | `30000`             | Tool timeout in ms                |
-| `KEBAB_ERROR_WEBHOOK_URL` | —                   | Webhook for error alerts          |
+| `KEBAB_VAULT_BACKEND`     | auto                | Vault storage: `kv` or `github`                                                                     |
+| `KEBAB_TOOL_TIMEOUT`      | `30000`             | Tool timeout in ms                                                                                  |
+| `KEBAB_ERROR_WEBHOOK_URL` | —                   | Webhook for error alerts                                                                            |
 
 ### Connector control
 

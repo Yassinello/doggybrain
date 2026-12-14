@@ -4,10 +4,11 @@
  *
  * Body: { items: [{ id, payloadDigest, base }] } (at most 50)
  *
- * Restricted by design: only proposal types that are pure additions
- * without conflict may be batched (facts, lot C). A profile or a skill
- * proposal is never accepted in a batch — today every batch is refused
- * with `batch_not_allowed` before anything is written. Same browser-session
+ * MCP-05 (docs/specs/mcp-first-cdc.md §4, revising PRP-04): fact
+ * additions, skills and profiles may be batched — the Inbox shows each
+ * selected proposal in full before the owner accepts. A fact replacement
+ * or a remote skill update in the list refuses the whole batch with
+ * `batch_not_allowed` before anything is written. Same browser-session
  * rules as the single decision route.
  */
 import { NextResponse } from "next/server";

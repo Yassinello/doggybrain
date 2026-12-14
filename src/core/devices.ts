@@ -142,6 +142,11 @@ export interface DeviceRow {
   budgets?: DeviceBudgets | null;
   /** PRF-02 — the profile the client uses (src/core/brain-profiles.ts). `null` = custom settings. */
   profileId?: string | null;
+  /**
+   * MCP-07 — "Confirm in this client" turned off (only present when off):
+   * this client is never asked to confirm anything in its own UI.
+   */
+  confirmInClient?: false;
 }
 
 /**
@@ -179,6 +184,15 @@ interface DeviceAgentFields {
    * the legacy fields above then only mirror it (spec §4.5).
    */
   profileId?: string;
+  /**
+   * MCP-07 (docs/specs/mcp-first-cdc.md §2.2) — "Confirm in this client".
+   * Absent or true = on (the default, for every kind of client: Doggybrain
+   * has no notion of a Runner-type client to turn it off for). `false` =
+   * this client is never asked to confirm a change or an approval in its own
+   * UI; it gets the browser link (or the Inbox) instead. A property of the
+   * client, not of its profile: a client bound to a profile keeps it.
+   */
+  confirmInClient?: boolean;
 }
 
 interface DeviceKVEntry extends DeviceAgentFields {
@@ -322,6 +336,7 @@ const AGENT_FIELD_VALIDATORS: {
   approvalTtlSeconds: isApprovalTtl,
   budgets: isBudgets,
   profileId: isBrainProfileId,
+  confirmInClient: (v) => typeof v === "boolean",
 };
 
 const AGENT_FIELDS = Object.keys(AGENT_FIELD_VALIDATORS) as (keyof DeviceAgentFields)[];
@@ -861,8 +876,10 @@ function agentRowFields(
     | "budgets"
     | "profileId"
   >
-> {
+> &
+  Pick<DeviceRow, "confirmInClient"> {
   return {
+    ...(e.confirmInClient === false ? { confirmInClient: false as const } : {}),
     deviceId: e.deviceId ?? null,
     managed: e.managed === true,
     tools: e.tools ?? null,
@@ -1245,6 +1262,17 @@ export async function suspendDevice(id: string): Promise<void> {
 export async function resumeDevice(id: string): Promise<void> {
   await updateDeviceEntry(id, (e) => {
     delete e.suspendedAt;
+  });
+}
+
+/**
+ * MCP-07 — turn "Confirm in this client" on (the default: the field is
+ * dropped) or off for one client. Its identity, never its profile.
+ */
+export async function setDeviceConfirmInClient(id: string, on: boolean): Promise<void> {
+  await updateDeviceEntry(id, (e) => {
+    if (on) delete e.confirmInClient;
+    else e.confirmInClient = false;
   });
 }
 
