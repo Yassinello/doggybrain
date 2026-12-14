@@ -275,6 +275,7 @@ const TOOL_PHRASES: Record<string, [string, string?]> = {
   rule_update: ["changed a permanent rule", "proposed a permanent rule change"],
   skills_gallery: ["browsed the skills gallery"],
   brain_proposals: ["checked its proposals"],
+  brain_proposals_decide: ["decided proposals"],
   kebab_setup: ["ran the Doggybrain setup"],
   kebab_status: ["checked Doggybrain"],
   kebab_config: ["opened the Doggybrain settings"],

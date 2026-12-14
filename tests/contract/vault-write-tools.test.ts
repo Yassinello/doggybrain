@@ -37,6 +37,8 @@ const NOT_VAULT_WRITES: Record<string, string> = {
   rule_remove: "removes a permanent rule (KV) once the owner confirmed, writes no note",
   rule_update: "changes a permanent rule (KV) once the owner confirmed, writes no note",
   skill_restore: "restores a skill version (KV) once the owner confirmed, writes no note",
+  brain_proposals_decide:
+    "decides brain proposals once the owner confirmed (the proposal path writes), writes no note itself",
 };
 
 /** Packs whose destructive tools may write the vault. */

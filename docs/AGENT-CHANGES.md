@@ -33,9 +33,9 @@ The instructions (role line, rules, then each connector's block) are cut to 4 00
 - `rule_remove {id, source}`.
 - `rule_update {id, text?, active?, source}`: reword, or turn off (`active: false`, kept) or on.
 
-All three writing tools are family B1, like `skill_save`: nothing is written on the first call; the user confirms in the conversation (`input_required`) or through the link the call returns (`confirmation_id`, `confirm_url`; follow it with `brain_proposals {action: "status", confirmation_id}`). The answer ends with the undo (`To undo: rule_remove {id: "rul_…"}`, `To undo: rule_update {id: "rul_…", active: true}`). The confirmation stores the rule's id and version, not its text, once decided: to undo a removal or a rewording, use the text you read.
+All three writing tools are family B1, like `skill_save`: nothing is written on the first call; the user confirms in the conversation (`input_required`) or through the link the call returns (`confirmation_id`, `confirm_url`; follow it with `brain_proposals {action: "status", confirmation_id}`). The answer ends with the undo (`To undo: rule_remove {id: "rul_…"}`, `To undo: rule_update {id: "rul_…", active: true}`). The confirmation keeps the rule's text only while it waits for the user (24 hours at most); once decided, it keeps the rule's id and version, not its text: to undo a removal or a rewording, use the text you read.
 
-**Asks first**, or a profile that sets these tools to Needs approval: the call creates an Inbox proposal (type `rule`, `proposal_id`), decided by the user (alone or in a batch).
+**Asks first**, or a profile that sets these tools to Needs approval: the call creates an Inbox proposal (type `rule`, `proposal_id`), decided by the user (alone or in a batch). `brain_proposals_decide` decides a `rule` proposal under your client's rules for `rule_add` (blocked, not listed or Needs approval ⇒ refused); a client without full access only sees and decides the rules that apply to its own profile (others are `not_found`).
 
 ### Fact, preference or rule
 
@@ -47,27 +47,36 @@ The `remember` skill template says the same; the instructions line on rememberin
 
 ## Next version — skills and proposals confirmed from the conversation (MCP-first, lot M1)
 
-**Nothing changes if you do not use the new tools**: the same answers and refusals as before. `tools/list` gains `skill_save`, `skill_delete` and `skill_restore`; `brain_proposals` gains optional parameters (without them it answers exactly as before). One line of the server instructions changes (below).
+**Nothing changes if you do not use the new tools**: the same answers and refusals as before. `tools/list` gains `skill_save`, `skill_delete`, `skill_restore` and `brain_proposals_decide`; `brain_proposals` gains optional parameters (without them it answers exactly as before). One line of the server instructions changes (below).
 
 ### New tools: `skill_save`, `skill_delete`, `skill_restore`
 
 - `skill_save {skill_md, files?, base?, source}` creates a skill or saves a new version. Same validation as `skill_propose` (frontmatter limited to name, description, tags, arguments; no `allowed-tools`; no script files). `base` = the version you read: omit it to create; for an existing skill a missing or stale `base` is a **conflict** (`error: "conflict"`, `current_version`, `current_skill_md`): read it, then call again with that `base`.
 - `skill_delete {name, base, source}` moves the skill to a **trash kept 30 days**.
-- `skill_restore {name, version?, base?, source}`: with `version` (and `base` = the current version), that version comes back as the newest one (N+1); without `version`, a deleted skill comes back from the trash; without `version` on an existing skill, the answer (`error: "version_required"`) lists its versions.
+- `skill_restore {name, version?, base?, source}`: with `version` (and `base` = the current version), that version comes back as the newest one (N+1) — its text, name, description, and its tags and arguments when the version recorded them (versions saved from this version on); bundled files are not versioned and stay as they are, and the answer says what was kept. Without `version`, a deleted skill comes back from the trash (files included); without `version` on an existing skill, the answer (`error: "version_required"`) lists its versions. A version whose tags this client cannot see is refused (`not_visible`).
+- A conflict found **when the user confirms** (someone saved meanwhile) names the skill and its current version; the current SKILL.md comes with that answer only (`current_skill_md` on the item) and only if your client may see the skill. `brain_proposals {action: "status"}` never repeats it.
 
 Nothing is written on the first call. The user confirms, then the answer says what happened and **ends with the exact undo call**, e.g. `Saved as version 4. To undo: skill_restore {name: "status-update", version: 3, base: 4}`.
 
 ### How the user confirms
 
-1. **In the conversation** (`input_required`): when your client declares form elicitation (2026-07-28 `_meta` envelope), its profile approves in the client, the client's "Confirm in this client" switch is on, the client is not Asks first and the items fit in 6 000 characters. The user sees every item in full, one checkbox per item, and "Approve the checked items". Your client retries the same call with the answer; you get the result directly.
-2. **A link**: otherwise the call answers with `confirmation_id` (`cfm_…`), `confirm_url` and `expires_at` (24 hours). **Give the user the link** — it only works in their signed-in Doggybrain dashboard, so it is safe to show; it is not a code to repeat. Then check the outcome with `brain_proposals {action: "status", confirmation_id}`. Do not call again in the meantime: each call makes a new request (at most 10 open per client).
-3. **Asks first**: `skill_save`, `skill_delete` and `skill_restore` create proposals the user decides in their Inbox (`proposal_id`, as with `skill_propose`). A deletion proposal is titled "Delete skill …".
+1. **In the conversation** (`input_required`): when your client declares form elicitation (2026-07-28 `_meta` envelope), its profile approves in the client, the client's "Confirm in this client" switch is on, the client is not Asks first, no "Needs approval" rule applies to the tool, and the question as the user reads it (client name, source, titles, every line quoted, invisible characters spelled out) fits in 6 000 characters. The user sees every item in full, one checkbox per item, and "Approve the checked items". Your client retries the same call with the answer; you get the result directly.
+2. **A link**: otherwise the call answers with `confirmation_id` (`cfm_…`), `confirm_url` and `expires_at` (24 hours). **Give the user the link** — it only works in their signed-in Doggybrain dashboard, so it is safe to show; it is not a code to repeat. Then check the outcome with `brain_proposals {action: "status", confirmation_id}`. Do not call again in the meantime: each call makes a new request (at most 10 open per client, and at most 50 per client in 24 hours, decided ones included: `error: "too_many_today"`).
+3. **The Inbox**: for an Asks first client, **and for any client whose profile sets the tool (or its group) to "Needs approval"**, `skill_save`, `skill_delete` and `skill_restore` create proposals the user decides in their Inbox (`proposal_id`, as with `skill_propose`). A "Needs approval" rule wins over "Save skills without asking". A deletion proposal is titled "Delete skill …".
 
 Declined: nothing is written; do not try again unless the user asks. An unchecked item is skipped.
 
+### New tool: `brain_proposals_decide`
+
+- `brain_proposals_decide {items: [{id, decision: "accept" | "reject"}], source}` (1 to 20 items): accept or refuse proposals made **by other clients**, confirmed by the user as above. It is a write (`destructive`, memory effect): Asks first and read-only clients do not get it, and a profile can block it or set it to "Needs approval" (then `error: "needs_approval"`: the user decides in the Inbox).
+- Each proposal follows **your client's own rules for the tool that would write it**: `skill_save` for a skill, `memory_remember` for a fact, `my_context_update` for About you. Blocked, not on the client's tool list, or "Needs approval" there ⇒ refused (`not_allowed` or `needs_approval`), nothing is asked. A fact or profile note under one of your client's vault path rules is refused too (`vault_rule`).
+- A proposal your client may not read — a skill outside its skill tags, a note outside its vault read folders, an About you profile it is not bound to — is answered as unknown (`not_found`), and nothing of it is shown.
+- Proposals your own client made always go through the link. A fact **replacement** is accepted on its own, never with other items. A proposal whose target changed since is a conflict: nothing is written for it, and its current content is not returned (the user decides it in the Inbox).
+
 ### `brain_proposals` gains `action`
 
-- `action: "decide", items: [{id, decision: "accept" | "reject"}]` (1 to 20), optional `source`: accept or refuse proposals made **by other clients**, confirmed by the user as above. Proposals your own client made always go through the link. Refused for Asks first and read-only clients. A fact **replacement** is accepted on its own, never with other items. A proposal whose target changed since is a conflict: nothing is written for it.
+It stays a read.
+
 - `action: "status", confirmation_id`: the outcome of a confirmation (`pending`, `confirmed` with one line per item and its undo, `declined`, `expired`).
 - Without `action` (or `action: "list"`): unchanged.
 
@@ -77,7 +86,7 @@ Still installs at once. Its answer now ends with the undo call (`To undo: skill_
 
 ### "Save skills without asking"
 
-A profile the owner set to save skills without asking applies `skill_save` at once (answer starts with "Saved without asking"), with the same version, Activity event and undo. Never for Asks first. You cannot change this setting.
+A profile the owner set to save skills without asking applies `skill_save` at once (answer starts with "Saved without asking"), with the same version, Activity event and undo. Never for Asks first, and never when a "Needs approval" rule applies to `skill_save` (then it is an Inbox proposal). You cannot change this setting.
 
 ### Server instructions
 

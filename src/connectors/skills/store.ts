@@ -488,6 +488,9 @@ export interface SkillVersionEntry {
   source?: string;
   /** MCP-01: how the owner confirmed it (`client`, `link`, `inbox`, `setting`, `template`). */
   confirmedVia?: string;
+  /** Lot M1 review: the tags and arguments of this version (absent on older versions). */
+  tags?: string[];
+  arguments?: Skill["arguments"];
 }
 
 /** Optional details recorded with a saved version. */
@@ -532,6 +535,8 @@ async function saveVersion(skill: Skill, info: SkillVersionMetaInput = {}): Prom
     content: skill.content,
     name: skill.name,
     description: skill.description,
+    tags: [...(skill.tags ?? [])],
+    arguments: skill.arguments.map((a) => ({ ...a })),
     savedAt: new Date().toISOString(),
     ...(author ? { by: author } : {}),
     ...(source ? { source } : {}),
@@ -603,11 +608,15 @@ export function rollbackSkill(
     const prev = all[idx];
     if (!prev) return null;
     const now = new Date().toISOString();
+    const args = z.array(skillArgumentSchema).safeParse(entry.arguments);
     const updated: Skill = {
       ...prev,
       content: entry.content,
       name: entry.name,
       description: entry.description,
+      // Versions saved since lot M1 keep tags and arguments; older ones do not.
+      ...(Array.isArray(entry.tags) ? { tags: normalizeTags(entry.tags) } : {}),
+      ...(args.success ? { arguments: args.data } : {}),
       updatedAt: now,
     };
     all[idx] = updated;

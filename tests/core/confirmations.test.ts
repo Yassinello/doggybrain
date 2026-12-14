@@ -1,7 +1,7 @@
 /**
  * Lot M1 (docs/specs/mcp-first-cdc.md §3, §4) — confirmation requests and
- * the B1 tools: skill_save, skill_delete, skill_restore, brain_proposals
- * decide. On a real filesystem KV, through the in-client context the
+ * the B1 tools: skill_save, skill_delete, skill_restore,
+ * brain_proposals_decide. On a real filesystem KV, through the in-client context the
  * transport sets (runInClientCall).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -23,6 +23,7 @@ import type { ToolResult } from "@/core/types";
 import {
   CONFIRMATION_TTL_SECONDS,
   MAX_CONFIRMATION_ITEMS,
+  MAX_CONFIRMATIONS_PER_CLIENT_PER_DAY,
   MAX_OPEN_CONFIRMATIONS_PER_CLIENT,
   createConfirmation,
   decideConfirmation,
@@ -32,6 +33,7 @@ import {
 } from "@/core/confirmations";
 import {
   handleBrainProposalsAction,
+  handleBrainProposalsDecide,
   handleSkillDelete,
   handleSkillRestore,
   handleSkillSave,
@@ -363,9 +365,9 @@ describe("MCP-01 — the three paths", () => {
     expect(await getSkillCurrentVersion("status_update")).toBe(1);
     // An Asks first client never decides.
     const decided = await call(assist, ctx(ELICIT), () =>
-      handleBrainProposalsAction({
-        action: "decide",
+      handleBrainProposalsDecide({
         items: [{ id: del.proposal.id, decision: "accept" }],
+        source: "s",
       })
     );
     expect(JSON.parse(text(decided))).toMatchObject({ error: "asks_first" });
@@ -437,7 +439,7 @@ describe("MCP-01 — digest, expiry, caps, tenants", () => {
     ).toMatchObject({ ok: false, error: "digest_mismatch" });
     // The stored content changed behind the digest.
     const kv = getContextKVStore();
-    const key = `confirm:${id.slice(4)}`;
+    const key = `confirm:${id.slice(4)}:content`;
     const rec = JSON.parse((await kv.get(key))!);
     rec.shown[0].text = "something else";
     await kv.set(key, JSON.stringify(rec));
@@ -573,9 +575,9 @@ describe("MCP-03 — skill_delete and skill_restore", () => {
   });
 });
 
-// ── MCP-04 brain_proposals decide ────────────────────────────────────
+// ── MCP-04 brain_proposals_decide ────────────────────────────────────
 
-describe("MCP-04 — brain_proposals decide", () => {
+describe("MCP-04 — brain_proposals_decide", () => {
   async function propose(m: CallerMeta, name: string) {
     const r = await call(m, ctx(undefined), () =>
       handleSkillPropose({ skill_md: SKILL_MD(name, `Body of ${name}.`), source: "s" })
@@ -589,14 +591,14 @@ describe("MCP-04 — brain_proposals decide", () => {
     const c = await propose(other(), "gamma");
     const { asked: q, result } = await confirmInClient(
       meta(),
-      handleBrainProposalsAction,
+      handleBrainProposalsDecide,
       {
-        action: "decide",
         items: [
           { id: a, decision: "accept" },
           { id: b, decision: "reject" },
           { id: c, decision: "accept" },
         ],
+        source: "s",
       },
       accept({ approve: true, item_3: false })
     );
@@ -613,7 +615,7 @@ describe("MCP-04 — brain_proposals decide", () => {
   it("a client never decides its own proposals in the client: the link, even with elicitation", async () => {
     const own = await propose(meta(), "alpha");
     const r = await call(meta(), ctx(ELICIT), () =>
-      handleBrainProposalsAction({ action: "decide", items: [{ id: own, decision: "accept" }] })
+      handleBrainProposalsDecide({ items: [{ id: own, decision: "accept" }], source: "s" })
     );
     expect(isInputRequiredResult(r)).toBe(false);
     expect(text(r)).toContain("never decides its own proposals");
@@ -622,12 +624,12 @@ describe("MCP-04 — brain_proposals decide", () => {
 
   it("a proposal whose target changed is a conflict at apply time; the digest is checked", async () => {
     const p = await propose(other(), "alpha");
-    const args = { action: "decide" as const, items: [{ id: p, decision: "accept" as const }] };
-    const q = asked(await call(meta(), ctx(ELICIT), () => handleBrainProposalsAction(args)));
+    const args = { items: [{ id: p, decision: "accept" as const }], source: "s" };
+    const q = asked(await call(meta(), ctx(ELICIT), () => handleBrainProposalsDecide(args)));
     // The skill is created meanwhile.
     await createSkill("alpha", "Someone else's.");
     const r = await call(meta(), ctx(ELICIT, { state: q.state, responses: accept() }), () =>
-      handleBrainProposalsAction(args)
+      handleBrainProposalsDecide(args)
     );
     expect(text(r)).toMatch(/changed|Conflict/i);
     expect((await getProposalEntry(p))!.decision).toBeNull();
@@ -639,9 +641,9 @@ describe("MCP-04 — brain_proposals decide", () => {
     const listed = await call(meta(), ctx(undefined), () => handleBrainProposalsAction({}));
     expect(text(listed)).toMatch(/^1 proposal: 1 pending\./);
     const read = await call(meta({ access: "read", writeAllowed: false }), ctx(ELICIT), () =>
-      handleBrainProposalsAction({
-        action: "decide",
+      handleBrainProposalsDecide({
         items: [{ id: "prp_0000000000000000", decision: "accept" }],
+        source: "s",
       })
     );
     expect(JSON.parse(text(read))).toMatchObject({ error: "read_only" });
@@ -690,5 +692,325 @@ describe("MCP-08 — skill_template_install", () => {
       outcome: "applied",
       tool: "skill_template_install",
     });
+  });
+});
+
+// ── Security review of lot M1: one regression test per finding ───────
+
+describe("Lot M1 review — finding 1: deciding proposals is a write, gated as one", () => {
+  async function propose(m: CallerMeta, name: string, tags?: string) {
+    const md = tags
+      ? `---\nname: ${name}\ndescription: d\ntags: [${tags}]\n---\nBody of ${name}.`
+      : SKILL_MD(name, `Body of ${name}.`);
+    const r = await call(m, ctx(undefined), () =>
+      handleSkillPropose({ skill_md: md, source: "s" })
+    );
+    return structured(r).proposal_id as string;
+  }
+  const decide = (m: CallerMeta, id: string) =>
+    call(m, ctx(ELICIT), () =>
+      handleBrainProposalsDecide({ items: [{ id, decision: "accept" }], source: "s" })
+    );
+
+  it("brain_proposals is a read without decide; brain_proposals_decide is a memory write", async () => {
+    const { contextConnector } = await import("@/connectors/context/manifest");
+    const list = contextConnector.tools.find((t) => t.name === "brain_proposals")!;
+    const dec = contextConnector.tools.find((t) => t.name === "brain_proposals_decide")!;
+    expect(list.destructive).toBe(false);
+    expect(JSON.stringify(Object.keys(list.schema))).not.toContain("items");
+    expect(dec).toMatchObject({ destructive: true, memoryWrite: true, effect: "memory" });
+    const { decideToolAccess } = await import("@/core/tool-access");
+    const gate = (access: "read" | "assist" | "memory") =>
+      decideToolAccess(dec, { access, tools: null, approvalMode: "link" }, "context");
+    expect(gate("read")).toMatchObject({ allowed: false });
+    expect(gate("assist")).toMatchObject({ allowed: false });
+    expect(gate("memory")).toMatchObject({ allowed: true, approval: false });
+  });
+
+  it("the decider's rules for the matching write tool apply: blocked, Needs approval, a blocked group", async () => {
+    const id = await propose(other(), "alpha");
+    const cases: [Partial<CallerMeta>, string][] = [
+      [{ rules: { skill_save: "blocked" } }, "not_allowed"],
+      [{ rules: { skill_save: "approval" } }, "needs_approval"],
+      [{ groupRules: { "context:write": "blocked" } }, "not_allowed"],
+      [{ rules: { brain_proposals_decide: "approval" } }, "needs_approval"],
+    ];
+    for (const [over, code] of cases) {
+      const r = await decide(meta(over), id);
+      expect(isInputRequiredResult(r), code).toBe(false);
+      expect(structured(r).error, JSON.stringify(over)).toBe(code);
+    }
+    expect((await getProposalEntry(id))!.decision).toBeNull();
+    expect(await getSkill("alpha")).toBeNull();
+  });
+
+  it("a fact proposal follows memory_remember's rules, and the decider's vault read folders", async () => {
+    const { createProposal, proposalBudgetFor, ABSENT_BASE } =
+      await import("@/core/brain-proposals");
+    const p = await runWithCallerMeta(other(), async () =>
+      createProposal(
+        {
+          type: "fact",
+          author: { deviceId: "dev_pho0001", label: "Phone" },
+          source: "s",
+          target: {
+            kind: "fact",
+            subject: "Maria",
+            path: "Memory/maria.md",
+            replaces: null,
+            tenant: null,
+          },
+          payload: {
+            subject: "Maria",
+            fact: "Likes tea",
+            category: "people",
+            tags: [],
+            source: "s",
+            date: "2026-12-14",
+            line: "- Likes tea",
+          },
+          base: ABSENT_BASE,
+        },
+        await proposalBudgetFor({ tokenId: "9f8e7d6c", access: "full" })
+      )
+    );
+    const blocked = await decide(meta({ rules: { memory_remember: "approval" } }), p.id);
+    expect(structured(blocked).error).toBe("needs_approval");
+    const zoned = await decide(meta({ vaultRead: ["Projects/"] }), p.id);
+    expect(structured(zoned).error).toBe("not_found");
+    expect(isInputRequiredResult(await decide(meta(), p.id))).toBe(true);
+  });
+
+  it("lot M2: a rule proposal follows rule_add's rules, and the decider's profile", async () => {
+    const { createProposal, proposalBudgetFor, ABSENT_BASE } =
+      await import("@/core/brain-proposals");
+    const p = await runWithCallerMeta(other(), async () =>
+      createProposal(
+        {
+          type: "rule",
+          author: { deviceId: "dev_pho0001", label: "Phone" },
+          source: "s",
+          target: { kind: "rule", action: "add", ruleId: null, tenant: null },
+          payload: { text: "Answer in French.", scope: { profiles: ["writer"] } },
+          base: ABSENT_BASE,
+        },
+        await proposalBudgetFor({ tokenId: "9f8e7d6c", access: "full" })
+      )
+    );
+    expect(structured(await decide(meta({ rules: { rule_add: "blocked" } }), p.id)).error).toBe(
+      "not_allowed"
+    );
+    expect(structured(await decide(meta({ rules: { rule_add: "approval" } }), p.id)).error).toBe(
+      "needs_approval"
+    );
+    // A memory client bound to "default" does not see a rule for "writer".
+    const hidden = await decide(meta({ access: "memory" }), p.id);
+    expect(structured(hidden).error).toBe("not_found");
+    expect(text(hidden)).not.toContain("Answer in French.");
+    expect(isInputRequiredResult(await decide(meta(), p.id))).toBe(true);
+  });
+
+  it("a skill outside the decider's skill scope is unknown to it: never shown in the question", async () => {
+    const { runWithSkillScope } = await import("@/core/token-scope");
+    const id = await propose(other(), "secret-skill", "finance");
+    const r = await runWithSkillScope(["work"], () => decide(meta(), id));
+    expect(isInputRequiredResult(r)).toBe(false);
+    expect(structured(r).error).toBe("not_found");
+    expect(text(r)).not.toContain("Body of secret-skill.");
+  });
+});
+
+describe("Lot M1 review — finding 2: a Needs approval rule on a B1 tool sends it to the Inbox", () => {
+  it("skill_save, skill_delete and skill_restore propose under a Needs approval rule, even with Save skills directly", async () => {
+    await createSkill();
+    const saved = await call(
+      meta({ rules: { skill_save: "approval" }, saveSkillsDirectly: true }),
+      ctx(ELICIT),
+      () => handleSkillSave({ skill_md: SKILL_MD("status-update", "v2"), base: 1, source: "s" })
+    );
+    expect(isInputRequiredResult(saved)).toBe(false);
+    expect(structured(saved).proposal_id).toMatch(/^prp_/);
+    const deleted = await call(meta({ rules: { skill_delete: "approval" } }), ctx(ELICIT), () =>
+      handleSkillDelete({ name: "status-update", base: 1, source: "s" })
+    );
+    expect(structured(deleted).proposal_id).toMatch(/^prp_/);
+    const restored = await call(
+      meta({ groupRules: { "context:write": "approval" } }),
+      ctx(ELICIT),
+      () => handleSkillRestore({ name: "status-update", version: 1, base: 1, source: "s" })
+    );
+    expect(structured(restored).proposal_id).toMatch(/^prp_/);
+    expect(await getSkillCurrentVersion("status_update")).toBe(1);
+    expect((await getSkill("status_update"))?.content).toBe("Write the weekly status update.");
+  });
+
+  it("the grid shows Needs approval for brain_proposals_decide under that rule, with no transport approval", async () => {
+    const { describeToolState } = await import("@/core/tool-rules");
+    const { decideToolAccess } = await import("@/core/tool-access");
+    const tool = {
+      name: "brain_proposals_decide",
+      destructive: true,
+      memoryWrite: true,
+      effect: "memory" as const,
+    };
+    const c = {
+      access: "full" as const,
+      tools: null,
+      approvalMode: "confirm" as const,
+      rules: { brain_proposals_decide: "approval" as const },
+    };
+    expect(describeToolState(tool, c, "context").state).toBe("approval");
+    expect(decideToolAccess(tool, c, "context")).toEqual({ allowed: true, approval: false });
+  });
+});
+
+describe("Lot M1 review — finding 3: no skill content kept in confirmation records", () => {
+  it("an apply-time conflict stores no content; only the live answer has it", async () => {
+    await createSkill();
+    const first = await call(meta(), ctx(undefined), () =>
+      handleSkillSave({ skill_md: SKILL_MD("status-update", "Mine."), base: 1, source: "s" })
+    );
+    const id = structured(first).confirmation_id as string;
+    await confirmInClient(other(), handleSkillSave, {
+      skill_md: SKILL_MD("status-update", "Theirs-SECRET."),
+      base: 1,
+      source: "s",
+    });
+    const rec = (await getConfirmation(id))!;
+    const done = await decideConfirmation(id, {
+      decision: "confirm",
+      selected: [0],
+      digest: rec.digest,
+      via: "link",
+    });
+    if (!done.ok) throw new Error(done.error);
+    expect(done.request.results?.[0]).toMatchObject({ outcome: "conflict" });
+    // Live (the owner's browser has no skill scope): the current content.
+    expect(done.request.results?.[0]?.current).toContain("Theirs-SECRET.");
+    expect(done.request.results?.[0]?.message).not.toContain("Theirs-SECRET.");
+    const kv = getContextKVStore();
+    expect(await kv.get(`confirm:${id.slice(4)}`)).not.toContain("Theirs-SECRET.");
+    expect(await kv.get(`confirm:${id.slice(4)}:content`)).toBeNull();
+    const st = await call(meta(), ctx(undefined), () =>
+      handleBrainProposalsAction({ action: "status", confirmation_id: id })
+    );
+    expect(text(st)).toContain("Conflict");
+    expect(text(st)).not.toContain("Theirs-SECRET.");
+  });
+
+  it("a skill the client cannot see any more: no content in the retry, nor in an apply-time conflict", async () => {
+    const { runWithSkillScope } = await import("@/core/token-scope");
+    await createSkill("status-update", "Old.");
+    const args = { skill_md: SKILL_MD("status-update", "Mine."), base: 1, source: "s" };
+    const a = asked(await call(meta(), ctx(ELICIT), () => handleSkillSave(args)));
+    await confirmInClient(other(), handleSkillSave, {
+      skill_md: `---\nname: status-update\ndescription: d\ntags: [finance]\n---\nHidden-NOW.`,
+      base: 1,
+      source: "s",
+    });
+    const r = await runWithSkillScope(["work"], () =>
+      call(meta(), ctx(ELICIT, { state: a.state, responses: accept() }), () =>
+        handleSkillSave(args)
+      )
+    );
+    expect((r as ToolResult).isError).toBe(true);
+    expect(text(r)).not.toContain("Hidden-NOW.");
+    expect((await getSkill("status_update"))?.content).toBe("Hidden-NOW.");
+    const { applyConfirmationItem } = await import("@/core/confirmation-items");
+    const out = await runWithSkillScope(["work"], () =>
+      applyConfirmationItem(
+        { kind: "skill_delete", id: "status_update", name: "status-update", base: 1 },
+        { author: { deviceId: "dev_lap0001", label: "Laptop" }, source: "s", via: "client" }
+      )
+    );
+    expect(out.outcome).toBe("conflict");
+    expect(out.current).toBeUndefined();
+    expect(out.message).not.toContain("Hidden-NOW.");
+  });
+
+  it("a pending request keeps its content only until it expires, read or not", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const r = await call(meta(), ctx(undefined), () =>
+      handleSkillSave({ skill_md: SKILL_MD("pending", "PENDING-BODY."), source: "s" })
+    );
+    const hex = (structured(r).confirmation_id as string).slice(4);
+    const kv = getContextKVStore();
+    expect(await kv.get(`confirm:${hex}`)).not.toContain("PENDING-BODY.");
+    expect(await kv.get(`confirm:${hex}:content`)).toContain("PENDING-BODY.");
+    vi.setSystemTime(Date.now() + CONFIRMATION_TTL_SECONDS * 1000 + 1000);
+    expect(await kv.get(`confirm:${hex}:content`)).toBeNull();
+    expect(await kv.get(`confirm:${hex}`)).not.toBeNull();
+  });
+});
+
+describe("Lot M1 review — finding 4: the in-client limit measures the rendered question", () => {
+  it("raw text under 6 000 characters that renders over it gets the link", async () => {
+    const body = Array.from({ length: 1500 }, () => "ab").join("\n");
+    const md = SKILL_MD("many-lines", body);
+    expect(md.length).toBeLessThan(6000);
+    const r = await call(meta(), ctx(ELICIT), () => handleSkillSave({ skill_md: md, source: "s" }));
+    expect(isInputRequiredResult(r)).toBe(false);
+    expect(text(r)).toContain("too long to show in full");
+  });
+});
+
+describe("Lot M1 review — finding 5: requests per client are capped per day", () => {
+  it(`at most ${MAX_CONFIRMATIONS_PER_CLIENT_PER_DAY} requests a day, decided ones included`, async () => {
+    const make = (m: CallerMeta) =>
+      runWithCallerMeta(m, () =>
+        createConfirmation({
+          tool: "skill_delete",
+          args: {},
+          items: [{ kind: "skill_delete", id: "x", name: "x", base: 1 }],
+          shown: [{ title: "t", text: "x" }],
+          source: "s",
+        })
+      );
+    for (let i = 0; i < MAX_CONFIRMATIONS_PER_CLIENT_PER_DAY; i++) {
+      const c = await make(meta());
+      if (!c.ok) throw new Error(`refused at ${i}: ${c.code}`);
+      await decideConfirmation(c.request.id, {
+        decision: "decline",
+        digest: c.request.digest,
+        via: "link",
+      });
+    }
+    expect(await make(meta())).toMatchObject({ ok: false, code: "too_many_today" });
+    expect(await make(other())).toMatchObject({ ok: true });
+  });
+});
+
+describe("Lot M1 review — finding 6: the approve page shows the claimed source as plain text", () => {
+  it("renders rec.source through PlainText", async () => {
+    const src = await fs.readFile(path.join(process.cwd(), "app/approve/[id]/page.tsx"), "utf8");
+    expect(src).toContain("<PlainText text={rec.source} />");
+    expect(src).not.toMatch(/>\{rec\.source\}</);
+  });
+});
+
+describe("Lot M1 review — finding 7: skill_restore brings back tags and arguments", () => {
+  it("restores the tags and arguments of the version, and says files are kept", async () => {
+    await confirmInClient(meta(), handleSkillSave, {
+      skill_md: `---\nname: tagged\ndescription: d\ntags: [work]\narguments:\n  - name: topic\n    description: the topic\n---\nOne.`,
+      source: "s",
+    });
+    await confirmInClient(meta(), handleSkillSave, {
+      skill_md: `---\nname: tagged\ndescription: d\ntags: [home]\n---\nTwo.`,
+      base: 1,
+      source: "s",
+    });
+    expect((await getSkill("tagged"))?.tags).toEqual(["home"]);
+    const r = await confirmInClient(meta(), handleSkillRestore, {
+      name: "tagged",
+      version: 1,
+      base: 2,
+      source: "s",
+    });
+    expect(r.asked.message).toContain("bundled files");
+    expect(text(r.result)).toContain("Not restored, kept as they are now: bundled files");
+    const skill = (await getSkill("tagged"))!;
+    expect(skill.content).toBe("One.");
+    expect(skill.tags).toEqual(["work"]);
+    expect(skill.arguments.map((a) => a.name)).toEqual(["topic"]);
   });
 });

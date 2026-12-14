@@ -27,6 +27,7 @@ import { ApprovalActions } from "./approval-actions";
 import { DoggybrainLogo } from "../../components/doggybrain-logo";
 import { StatusDot } from "../../components/list-rows";
 import { requesterLabel } from "./requester-label";
+import { PlainText } from "../../config/tabs/proposals";
 import { ConfirmationActions } from "./confirmation-actions";
 import {
   getConfirmation,
@@ -328,9 +329,14 @@ async function ConfirmationPage({
         body="Nothing has changed yet. Read each item, uncheck what you do not want, then approve: exactly the checked items are applied, once. Each change keeps the previous version and can be undone."
       />
       <dl className="mx-6 md:mx-10 border-t border-border mb-6">
-        <Row label="Requested by">{requesterLabel(rec.author.label)}</Row>
+        <Row label="Requested by">
+          <PlainText text={requesterLabel(rec.author.label)} />
+        </Row>
         <Row label="Source (claimed)">
-          <span className="whitespace-pre-wrap">{rec.source}</span>
+          {/* Claimed by the AI client: invisible characters are shown, never hidden. */}
+          <span className="whitespace-pre-wrap">
+            <PlainText text={rec.source} />
+          </span>
         </Row>
       </dl>
       <ConfirmationActions

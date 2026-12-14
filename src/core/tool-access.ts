@@ -207,6 +207,16 @@ export const PROPOSAL_BACKED_TOOLS: ReadonlySet<string> = new Set([
   "rule_update",
 ]);
 
+/**
+ * Lot M1 security review: tools whose every call already waits for the
+ * owner's own confirmation (in the conversation or through a signed link)
+ * and that are not proposals: `brain_proposals_decide`. A "Needs approval"
+ * rule adds no transport approval to them (their handler sends the owner
+ * to the Inbox instead), confirm mode does not forbid that rule, and an
+ * Asks first client never uses them (a brain write that is no proposal).
+ */
+export const OWNER_CONFIRMED_TOOLS: ReadonlySet<string> = new Set(["brain_proposals_decide"]);
+
 function decideForAssist(tool: AccessGatedTool, ctx: ToolGateContext): ToolAccessDecision {
   const { effect, egress } = assistClassOf(tool);
   const listed = tool.name !== undefined && ctx.tools !== null && ctx.tools.has(tool.name);
@@ -258,7 +268,9 @@ export function needsTransportApproval(tool: AccessGatedTool, access: AccessLeve
  */
 export function hasOwnApprovalStep(tool: AccessGatedTool): boolean {
   return (
-    tool.approval === "own" || (tool.name !== undefined && PROPOSAL_BACKED_TOOLS.has(tool.name))
+    tool.approval === "own" ||
+    (tool.name !== undefined &&
+      (PROPOSAL_BACKED_TOOLS.has(tool.name) || OWNER_CONFIRMED_TOOLS.has(tool.name)))
   );
 }
 
@@ -327,7 +339,10 @@ export function hardLimitOf(
   if (
     rule === "approval" &&
     opts.approvalMode !== "link" &&
-    !(tool.name !== undefined && PROPOSAL_BACKED_TOOLS.has(tool.name))
+    !(
+      tool.name !== undefined &&
+      (PROPOSAL_BACKED_TOOLS.has(tool.name) || OWNER_CONFIRMED_TOOLS.has(tool.name))
+    )
   ) {
     return "confirm_mode";
   }
