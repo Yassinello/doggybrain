@@ -21,6 +21,10 @@ describe("context manifest", () => {
       skill_save: true,
       skill_delete: true,
       skill_restore: true,
+      rule_list: false,
+      rule_add: true,
+      rule_remove: true,
+      rule_update: true,
       brain_proposals: false,
       kebab_setup: false,
       skill_templates_list: false,
@@ -34,8 +38,9 @@ describe("context manifest", () => {
     expect(text.length).toBeGreaterThanOrEqual(600);
     // Lot B added one line on brain proposals (spec §8 lot B): the budget
     // went from 1200 to 1300 characters; lot M1 (MCP-09) rewrote it to
-    // name skill_save: 1550, still far under the 4096 limit.
-    expect(text.length).toBeLessThanOrEqual(1550);
+    // name skill_save: 1550; lot M2 (PRM-08) names rule_add for standing
+    // instructions: 1650, still far under the 4000 cap (PRM-04).
+    expect(text.length).toBeLessThanOrEqual(1650);
     const known = new Set(
       [contextConnector, vaultConnector, skillsConnector, memoryConnector].flatMap((c) =>
         c.tools.map((t) => t.name)
@@ -59,6 +64,11 @@ describe("context manifest", () => {
     expect(last).toContain("confirms in this conversation or through the link");
     expect(last).toMatch(/skill_propose when nobody asked/);
     expect(last).toContain("brain_proposals");
+  });
+
+  it("PRM-08 — a standing instruction for every task is a permanent rule (rule_add)", () => {
+    expect(CONTEXT_INSTRUCTIONS).toMatch(/lasting fact[^\n]*memory_remember/);
+    expect(CONTEXT_INSTRUCTIONS).toMatch(/standing instruction for every task[^\n]*rule_add/);
   });
 
   it("MEM-06 — lasting facts go to memory_remember, recall starts with memory_recall", () => {

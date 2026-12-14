@@ -359,7 +359,9 @@ function summarize(e: ProposalEntry, withAuthor: boolean) {
         ? p.target.profile
         : p.target.kind === "fact"
           ? p.target.subject
-          : p.target.name,
+          : p.target.kind === "rule"
+            ? (p.target.ruleId ?? "new rule")
+            : p.target.name,
     status: statusOf(e),
     created_at: p.createdAt,
     ...(e.decision ? { decided_at: e.decision.decidedAt, outcome: e.decision.outcome } : {}),

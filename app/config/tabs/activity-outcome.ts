@@ -53,6 +53,9 @@ const PROPOSING_TOOLS = new Set([
   "skill_save",
   "skill_delete",
   "skill_restore",
+  "rule_add",
+  "rule_remove",
+  "rule_update",
 ]);
 
 /** A legacy call and its proposal event are recorded within this window. */
@@ -104,6 +107,9 @@ const CONFIRMATION_PHRASES: Record<string, string> = {
   skill_restored: "restored a skill",
   proposal_decided: "decided a proposal",
   template_installed: "installed a skill template",
+  rule_added: "added a permanent rule",
+  rule_removed: "removed a permanent rule",
+  rule_updated: "changed a permanent rule",
 };
 
 /** MCP-01: how a confirmation was given (`channel`). */
@@ -263,6 +269,10 @@ const TOOL_PHRASES: Record<string, [string, string?]> = {
   skill_save: ["saved a skill", "proposed a skill"],
   skill_delete: ["deleted a skill", "proposed to delete a skill"],
   skill_restore: ["restored a skill", "proposed to restore a skill"],
+  rule_list: ["read your permanent rules"],
+  rule_add: ["added a permanent rule", "proposed a permanent rule"],
+  rule_remove: ["removed a permanent rule", "proposed to remove a permanent rule"],
+  rule_update: ["changed a permanent rule", "proposed a permanent rule change"],
   skills_gallery: ["browsed the skills gallery"],
   brain_proposals: ["checked its proposals"],
   kebab_setup: ["ran the Doggybrain setup"],

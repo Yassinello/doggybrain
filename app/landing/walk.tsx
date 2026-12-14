@@ -311,7 +311,7 @@ export function Walk({
                     </div>
                     <div className={cx(s.panel, s.pSkills)}>
                       <p>
-                        <b>How you work.</b> Teach it once, every AI does it your way.
+                        <b>How you work.</b> Your skills, written once, ready in every AI.
                       </p>
                       <p className={s.row}>
                         <b>Morning brief</b>

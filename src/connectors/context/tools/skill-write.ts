@@ -519,6 +519,8 @@ function shownProposalText(
         : `${head}\n${skillText(p.payload.skillMd, p.payload.files)}`;
     case "fact":
       return `${head}\n${p.payload.line}${p.payload.replacedLine ? `\nReplaces: ${p.payload.replacedLine}` : ""}`;
+    case "rule":
+      return `${head}\n${p.target.action === "remove" ? "Removes: " : ""}${p.payload.text}${p.payload.previousText !== undefined && p.payload.previousText !== p.payload.text ? `\nReplaces: ${p.payload.previousText}` : ""}${p.payload.active !== undefined ? `\nActive once applied: ${p.payload.active ? "yes" : "no"}` : ""}`;
   }
 }
 

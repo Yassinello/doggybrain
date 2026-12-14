@@ -9,6 +9,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 let capturedServerOptions: { instructions?: string } | undefined;
 let callerMeta: Record<string, unknown> | null = null;
+let rules: string | null = null;
+
+vi.mock("@/core/permanent-rules", () => ({
+  callerRulesBlock: async () => rules,
+}));
 
 vi.mock("mcp-handler", () => {
   const createMcpHandler = (
@@ -96,6 +101,19 @@ async function initialize(): Promise<void> {
 describe("PRF-13 — the role line in initialize.instructions", () => {
   beforeEach(() => {
     callerMeta = null;
+    rules = null;
+  });
+
+  it("PRM-03: the permanent rules come right after the role line", async () => {
+    callerMeta = { profileId: "captain", profileName: "Captain", profileRole: "chief of staff" };
+    rules = "Permanent rules from the owner (apply in every task):\n- Be brief.";
+    await initialize();
+    expect(capturedServerOptions?.instructions).toBe(
+      `You work as Ana's chief of staff. Ana calls this role "Captain".\n\n${rules}`
+    );
+    callerMeta = null;
+    await initialize();
+    expect(capturedServerOptions?.instructions).toBe(rules);
   });
 
   it("is served when the profile has a role", async () => {

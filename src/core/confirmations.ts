@@ -62,6 +62,7 @@ import { getContextKVStore, getCurrentTenantId } from "./request-context";
 import { getSigningSecret } from "./signing-secret";
 import { getCallerMeta, type CallerMeta } from "./token-scope";
 import type { ToolResult } from "./types";
+import type { RuleScope } from "./permanent-rules";
 
 // ── limits ───────────────────────────────────────────────────────────
 
@@ -99,7 +100,14 @@ export type ConfirmationItem =
       decision: "accept" | "reject";
       payloadDigest: string;
       base: string;
-    };
+    }
+  /**
+   * Lot M2 (PRM-02): a permanent rule. `base` = the rule's `updatedAt` as it
+   * was shown; a decided request keeps the rule id only, never its text.
+   */
+  | { kind: "rule_add"; rule: { text: string; scope: RuleScope } }
+  | { kind: "rule_remove"; id: string; base: string }
+  | { kind: "rule_update"; id: string; base: string; text?: string; active?: boolean };
 
 /** What the owner reads for one item: a title and the full text, never cut. */
 export interface ShownItem {
@@ -203,6 +211,11 @@ function itemTarget(item: ConfirmationItem): string {
       return `skill ${item.name}`;
     case "proposal_decide":
       return item.id;
+    case "rule_add":
+      return "new permanent rule";
+    case "rule_remove":
+    case "rule_update":
+      return `rule ${item.id}`;
   }
 }
 
@@ -240,6 +253,17 @@ function stripped(rec: ConfirmationRequest): ConfirmationRequest {
               files: null,
             },
             ...(i.base !== undefined ? { base: i.base } : {}),
+          };
+        // Lot M2: the rule's text is content: a decided request keeps none.
+        case "rule_add":
+          return { kind: "rule_add", rule: { text: "", scope: i.rule.scope } };
+        case "rule_update":
+          return {
+            kind: "rule_update",
+            id: i.id,
+            base: i.base,
+            ...(i.text !== undefined ? { text: "" } : {}),
+            ...(i.active !== undefined ? { active: i.active } : {}),
           };
         default:
           return i;

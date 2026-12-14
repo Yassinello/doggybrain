@@ -30,10 +30,12 @@ import {
   type ProfileProposal,
   type ProposalHandler,
   type ProposalType,
+  type RuleProposal,
   type SkillProposal,
 } from "./brain-proposals";
 import { runWithTenant } from "./request-context";
 import { toMsg } from "./error-utils";
+import { validateRuleText } from "./permanent-rules";
 
 async function inTenant<T>(tenant: string | null, fn: () => Promise<T>): Promise<T> {
   return tenant ? await runWithTenant(tenant, fn) : await fn();
@@ -427,8 +429,108 @@ const factHandler: ProposalHandler = {
   },
 };
 
+// ── rule (lot M2, PRM-02) ───────────────────────────────────────────────
+
+/**
+ * The `base` of a rule proposal: the rule as it is (absent for an
+ * addition, unless the same text exists since).
+ */
+export function ruleDigest(
+  rule: { id: string; text: string; scope: unknown; active: boolean; updatedAt: string } | null
+): string {
+  if (!rule) return ABSENT_BASE;
+  return digestOf({
+    rule: {
+      id: rule.id,
+      text: rule.text,
+      scope: rule.scope,
+      active: rule.active,
+      updatedAt: rule.updatedAt,
+    },
+  });
+}
+
+async function currentRule(p: RuleProposal): Promise<CurrentTarget> {
+  const { readPermanentRules } = await import("./permanent-rules");
+  return inTenant(p.target.tenant, async () => {
+    const { rules } = await readPermanentRules();
+    if (p.target.action === "add") {
+      const same = rules.find((r) => r.text.toLowerCase() === p.payload.text.toLowerCase());
+      return same
+        ? {
+            digest: digestOf({ ruleExists: same.id }),
+            text: same.text,
+            note: `This rule exists already (${same.id}). Refuse the proposal.`,
+          }
+        : { digest: ABSENT_BASE, text: "" };
+    }
+    const rule = rules.find((r) => r.id === p.target.ruleId) ?? null;
+    if (!rule) {
+      return {
+        digest: digestOf({ ruleGone: p.target.ruleId }),
+        text: "",
+        note: "This rule was removed since the proposal was made.",
+      };
+    }
+    return { digest: ruleDigest(rule), text: rule.text };
+  });
+}
+
+async function applyRule(p: RuleProposal, edited: string | null): Promise<string> {
+  const { addRule, removeRule, updateRule } = await import("./permanent-rules");
+  const meta = {
+    author: { deviceId: p.author.deviceId, label: p.author.label },
+    source: p.source,
+    confirmedVia: "inbox" as const,
+  };
+  return inTenant(p.target.tenant, async () => {
+    const t = p.target;
+    if (t.action === "add") {
+      const rule = await addRule({ text: edited ?? p.payload.text, scope: p.payload.scope }, meta);
+      return `Permanent rule ${rule.id} added.`;
+    }
+    const { readPermanentRules } = await import("./permanent-rules");
+    const now = (await readPermanentRules()).rules.find((r) => r.id === t.ruleId) ?? null;
+    if (!now || ruleDigest(now) !== p.base) throw new Error("The rule changed (version conflict).");
+    if (t.action === "remove") {
+      await removeRule(now.id, now.updatedAt);
+      return `Permanent rule ${now.id} removed.`;
+    }
+    const text = edited ?? p.payload.text;
+    await updateRule(
+      now.id,
+      {
+        ...(text !== now.text ? { text } : {}),
+        ...(p.payload.active !== undefined ? { active: p.payload.active } : {}),
+      },
+      meta,
+      now.updatedAt
+    );
+    return `Permanent rule ${now.id} updated.`;
+  });
+}
+
+const ruleHandler: ProposalHandler = {
+  // Each rule is one line shown in full; each one is re-checked against the
+  // budget when applied (a batch that would overflow stops at that rule).
+  batchable: true,
+  current: (p) => currentRule(p as RuleProposal),
+  apply: (p, edited) => applyRule(p as RuleProposal, edited),
+  editableText: (p) => (p as RuleProposal).payload.text,
+  validateEdit: (p, edited) => {
+    if ((p as RuleProposal).target.action === "remove") return "A removal cannot be edited.";
+    try {
+      validateRuleText(edited);
+      return null;
+    } catch (err) {
+      return toMsg(err);
+    }
+  },
+};
+
 export const PROPOSAL_HANDLERS: Record<ProposalType, ProposalHandler> = {
   profile: profileHandler,
   skill: skillHandler,
   fact: factHandler,
+  rule: ruleHandler,
 };

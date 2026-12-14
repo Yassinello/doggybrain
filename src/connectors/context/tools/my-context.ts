@@ -15,6 +15,7 @@ import {
   profileExists,
   saveProfile,
 } from "@/core/profiles";
+import { callerRulesBlock } from "@/core/permanent-rules";
 import { proposeProfileChange, sourceField } from "./proposals";
 
 /**
@@ -137,9 +138,23 @@ export const myContextSchema = {};
 
 export async function handleMyContext(): Promise<ToolResult> {
   const names = await existingBoundProfiles();
-  if (names.length > 1) return composedContext(names);
-  const profile = await readActiveProfile();
-  return singleContext(profile);
+  const result =
+    names.length > 1 ? await composedContext(names) : singleContext(await readActiveProfile());
+  return withPermanentRules(result);
+}
+
+/**
+ * Lot M2 (PRM-05): the owner's permanent rules for this client come first.
+ * Without any, the result is exactly what it was.
+ */
+async function withPermanentRules(result: ToolResult): Promise<ToolResult> {
+  const block = await callerRulesBlock(getCallerMeta());
+  if (!block) return result;
+  const [first, ...rest] = result.content;
+  if (first?.type !== "text") {
+    return { ...result, content: [{ type: "text", text: block }, ...result.content] };
+  }
+  return { ...result, content: [{ ...first, text: `${block}\n\n${first.text}` }, ...rest] };
 }
 
 /**

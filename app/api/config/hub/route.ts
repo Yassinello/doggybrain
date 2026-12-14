@@ -198,6 +198,8 @@ const AREA_OF: Record<ProposalType, BrainArea> = {
   profile: "profile",
   fact: "facts",
   skill: "skills",
+  // Lot M2: permanent rules are shown with About you.
+  rule: "profile",
 };
 
 /**

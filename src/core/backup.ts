@@ -142,8 +142,16 @@ export const AUTHZ_KEY_PREFIXES: readonly string[] = ["devices:", "brainprofile:
  * (`settings:vaultRules`) likewise — an import never loosens or swaps
  * them; they change in Memory → Rules, or through "Bring your brain"
  * where the owner sees them in the widening diff.
+ *
+ * Lot M2 (PRM-01): the owner's permanent rules (`settings:permanentRules`)
+ * too — served to every AI client, they change only in About you, from a
+ * confirmed AI client, or through "Bring your brain" as a rights change.
  */
-const NEVER_IMPORTED_PREFIXES: readonly string[] = ["brainprofile:", "settings:vaultRules"];
+const NEVER_IMPORTED_PREFIXES: readonly string[] = [
+  "brainprofile:",
+  "settings:vaultRules",
+  "settings:permanentRules",
+];
 
 function isNeverImported(key: string): boolean {
   const k = stripTenantPrefix(key);

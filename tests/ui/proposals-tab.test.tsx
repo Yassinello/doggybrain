@@ -488,4 +488,36 @@ describe("MCP-05 — skills and profiles in a batch", () => {
     expect(within(card).getByTestId("skill-delete")).toHaveTextContent("Old steps.");
     expect(within(card).queryByRole("button", { name: "Edit, then accept" })).toBeNull();
   });
+  it("PRM-02 — a permanent-rule proposal shows the rule as plain text and filters under Rules", async () => {
+    rows = [
+      profileRow(),
+      {
+        proposal: {
+          id: "prp_0000000000000009",
+          type: "rule",
+          author: { deviceId: "dev-cos", label: "Chief of staff" },
+          source: "the owner asked in the chat",
+          target: { kind: "rule", action: "add", ruleId: null, tenant: null },
+          payload: { text: "Never use the em dash\u200b character.", scope: "all" },
+          payloadDigest: "f".repeat(64),
+          base: "c".repeat(64),
+          createdAt: "2026-12-01T09:00:00Z",
+        },
+        decision: null,
+        status: "pending",
+        current: { digest: "c".repeat(64), text: "" },
+        conflict: false,
+      },
+    ];
+    const list = await renderTab();
+    const card = within(list).getByRole("listitem", { name: "Proposal prp_0000000000000009" });
+    expect(card).toHaveTextContent("New permanent rule");
+    const text = within(card).getByTestId("rule-text");
+    expect(text).toHaveTextContent("Never use the em dash");
+    expect(text.textContent).not.toContain("dash\u200b character");
+    fireEvent.click(screen.getByRole("radio", { name: /^Rules/ }));
+    expect(
+      within(screen.getByRole("list", { name: "Inbox" })).getAllByRole("listitem")
+    ).toHaveLength(1);
+  });
 });

@@ -33,6 +33,9 @@ const NOT_VAULT_WRITES: Record<string, string> = {
   skill_template_install: "installs a skill (KV), writes no note",
   skill_save: "saves a skill (KV) once the owner confirmed, writes no note",
   skill_delete: "moves a skill to the KV trash once the owner confirmed, writes no note",
+  rule_add: "adds a permanent rule (KV) once the owner confirmed, writes no note",
+  rule_remove: "removes a permanent rule (KV) once the owner confirmed, writes no note",
+  rule_update: "changes a permanent rule (KV) once the owner confirmed, writes no note",
   skill_restore: "restores a skill version (KV) once the owner confirmed, writes no note",
 };
 

@@ -42,6 +42,7 @@ exports[`AGT-13 — chief-of-staff preset > AGT-13 — the materialized list is 
   "notion_query",
   "notion_read",
   "notion_search",
+  "rule_list",
   "skill_load",
   "skill_propose",
   "skill_read_file",

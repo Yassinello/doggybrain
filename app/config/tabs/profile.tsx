@@ -6,6 +6,7 @@ import { formatRelativeTime } from "@/core/relative-time";
 import { InfoTooltip } from "./settings/info-tooltip";
 import { ProfileHistory } from "./profile-history";
 import { UnusedInstructions } from "./unused-instructions";
+import { PermanentRulesSection } from "./permanent-rules";
 import { formatBytes } from "./overview/hub-state";
 
 type Mode = "inline" | "vault";
@@ -282,6 +283,8 @@ export function ProfileTab({
               />
             </div>
           )}
+
+          <PermanentRulesSection />
 
           <UnusedInstructions />
 

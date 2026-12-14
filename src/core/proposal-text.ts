@@ -204,7 +204,8 @@ export interface ProposalTitleInput {
   target:
     | { kind: "profile"; profile: string }
     | { kind: "fact"; subject: string; replaces: string | null }
-    | { kind: "skill"; name: string; skillId: string | null; delete?: true };
+    | { kind: "skill"; name: string; skillId: string | null; delete?: true }
+    | { kind: "rule"; action: "add" | "remove" | "update"; ruleId: string | null };
   payload?: object | undefined;
 }
 
@@ -224,6 +225,17 @@ export function proposalTitle(p: ProposalTitleInput): string {
       const what =
         p.target.profile === "default" ? "About you" : `the instructions "${p.target.profile}"`;
       return `${replace ? "Rewrite" : "Add to"} ${what}`;
+    }
+    case "rule": {
+      if (p.target.action === "add") return "New permanent rule";
+      if (p.target.action === "remove") return "Remove a permanent rule";
+      const pl = p.payload as
+        | { text?: unknown; previousText?: unknown; active?: unknown }
+        | undefined;
+      if (pl?.previousText !== undefined && pl.previousText !== pl.text) {
+        return "Reword a permanent rule";
+      }
+      return pl?.active === false ? "Turn off a permanent rule" : "Turn on a permanent rule";
     }
     case "skill":
       if (p.target.delete) return `Delete skill "${p.target.name}"`;

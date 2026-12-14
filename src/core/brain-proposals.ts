@@ -24,8 +24,9 @@
  * re-reads the target: if it changed since the proposal, it is a conflict
  * and nothing is written.
  *
- * Types: `profile`, `skill` and `fact` (lot C, MEM-02: a fact for a
- * `Memory/` note, proposed by `memory_remember` at `assist`). A type is a
+ * Types: `profile`, `skill`, `fact` (lot C, MEM-02: a fact for a
+ * `Memory/` note, proposed by `memory_remember` at `assist`) and `rule`
+ * (lot M2, PRM-02: a permanent rule added, removed or changed). A type is a
  * handler in `brain-proposal-targets.ts` plus an entry in PROPOSAL_TYPES.
  *
  * Creation and decision go through `recordProposalEvent()`: one structured
@@ -46,7 +47,7 @@ import {
 const log = getLogger("BRAIN:proposals");
 
 /** The proposal types this version applies. */
-export const PROPOSAL_TYPES = ["profile", "skill", "fact"] as const;
+export const PROPOSAL_TYPES = ["profile", "skill", "fact", "rule"] as const;
 export type ProposalType = (typeof PROPOSAL_TYPES)[number];
 
 export const MAX_PENDING_PER_DEVICE = 50;
@@ -109,7 +110,19 @@ export interface FactTarget {
   tenant: string | null;
 }
 
-export type ProposalTarget = ProfileTarget | SkillTarget | FactTarget;
+/**
+ * Lot M2 (PRM-02): a permanent rule, proposed by an Asks first client (or
+ * one whose profile sets the rule tools to Needs approval).
+ */
+export interface RuleTarget {
+  kind: "rule";
+  action: "add" | "remove" | "update";
+  /** The rule changed or removed; `null` for an addition. */
+  ruleId: string | null;
+  tenant: string | null;
+}
+
+export type ProposalTarget = ProfileTarget | SkillTarget | FactTarget | RuleTarget;
 
 export interface ProfilePayload {
   mode: "append" | "replace";
@@ -154,6 +167,16 @@ export interface FactPayload {
   replacedLine?: string;
 }
 
+export interface RulePayload {
+  /** The text once applied (the current text for a removal or a toggle). */
+  text: string;
+  scope: "all" | { profiles: string[] };
+  /** update: whether the rule is on once applied. */
+  active?: boolean;
+  /** update / remove: the text as it was when proposed. */
+  previousText?: string;
+}
+
 interface ProposalOf<T extends ProposalType, Target, Payload> {
   id: string;
   type: T;
@@ -171,7 +194,8 @@ interface ProposalOf<T extends ProposalType, Target, Payload> {
 export type ProfileProposal = ProposalOf<"profile", ProfileTarget, ProfilePayload>;
 export type SkillProposal = ProposalOf<"skill", SkillTarget, SkillPayload>;
 export type FactProposal = ProposalOf<"fact", FactTarget, FactPayload>;
-export type Proposal = ProfileProposal | SkillProposal | FactProposal;
+export type RuleProposal = ProposalOf<"rule", RuleTarget, RulePayload>;
+export type Proposal = ProfileProposal | SkillProposal | FactProposal | RuleProposal;
 
 export type DecisionStatus = "accepted" | "accepted_edited" | "rejected";
 export type ProposalStatus = "pending" | DecisionStatus;
@@ -267,6 +291,7 @@ export function recordProposalEvent(e: ProposalEvent): void {
 export function targetLabel(target: ProposalTarget): string {
   if (target.kind === "profile") return `profile:${target.profile}`;
   if (target.kind === "fact") return `fact:${target.path}`;
+  if (target.kind === "rule") return `rule:${target.ruleId ?? "new"}`;
   return `skill:${target.name}`;
 }
 

@@ -39,7 +39,7 @@ export type ProposalStatus = "pending" | "accepted" | "accepted_edited" | "rejec
 
 export interface ProposalView {
   id: string;
-  type: "profile" | "skill" | "fact";
+  type: "profile" | "skill" | "fact" | "rule";
   author: { deviceId: string; label: string };
   source: string;
   target:
@@ -52,7 +52,9 @@ export interface ProposalView {
         /** MCP-03: the proposal moves the skill to the trash. */
         delete?: true;
       }
-    | { kind: "fact"; subject: string; path: string; replaces: string | null };
+    | { kind: "fact"; subject: string; path: string; replaces: string | null }
+    /** Lot M2 (PRM-02): a permanent rule added, removed or changed. */
+    | { kind: "rule"; action: "add" | "remove" | "update"; ruleId: string | null };
   payload: {
     // profile
     mode?: "append" | "replace";
@@ -68,6 +70,10 @@ export interface ProposalView {
     category?: string;
     line?: string;
     replacedLine?: string;
+    // rule (text: also the profile text above)
+    scope?: "all" | { profiles: string[] };
+    active?: boolean;
+    previousText?: string;
   };
   payloadDigest: string;
   base: string;
@@ -191,11 +197,13 @@ function Diff({ lines, label }: { lines: (DiffLine | DiffGap)[]; label: string }
 }
 
 function proposedText(p: ProposalView, current?: ProposalRow["current"]): string {
+  if (p.type === "rule") return p.payload.text ?? "";
   if (p.type === "fact") return current?.preview ?? p.payload.line ?? "";
   return p.type === "profile" ? (p.payload.text ?? "") : (p.payload.skillMd ?? "");
 }
 
 function editableText(p: ProposalView): string {
+  if (p.type === "rule") return p.payload.text ?? "";
   if (p.type === "fact") return p.payload.fact ?? "";
   return p.type === "profile" ? (p.payload.text ?? "") : (p.payload.body ?? "");
 }
@@ -210,6 +218,7 @@ export function isBatchableRow(row: ProposalRow): boolean {
   const t = row.proposal.target;
   if (t.kind === "fact") return t.replaces === null;
   if (t.kind === "skill") return t.remoteUrl === undefined;
+  // Lot M2: a rule is one line, shown in full.
   return true;
 }
 
@@ -257,7 +266,8 @@ function frontmatterOf(skillMd: string): string {
 }
 
 function TypeChip({ type }: { type: ProposalView["type"] }) {
-  const label = type === "fact" ? "Fact" : type === "skill" ? "Skill" : "Profile";
+  const label =
+    type === "fact" ? "Fact" : type === "skill" ? "Skill" : type === "rule" ? "Rule" : "Profile";
   return (
     <span className="rounded-md bg-bg-muted px-1.5 py-0.5 text-[11px] font-medium text-text-dim">
       {label}
@@ -288,6 +298,48 @@ function ProposalChange({
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded border border-border p-2 text-[12px]">
           <PlainText text={current?.text ?? p.payload.skillMd ?? ""} />
         </pre>
+      </div>
+    );
+  }
+  if (p.target.kind === "rule") {
+    const pl = p.payload;
+    const scope =
+      !pl.scope || pl.scope === "all"
+        ? "every AI client"
+        : `profile${pl.scope.profiles.length === 1 ? "" : "s"} ${pl.scope.profiles.join(", ")}`;
+    const reworded = pl.previousText !== undefined && pl.previousText !== pl.text;
+    return (
+      <div className="flex flex-col gap-2" data-testid="rule-change">
+        <p className="text-xs text-text-dim">
+          {p.target.action === "remove"
+            ? "Removes this permanent rule"
+            : p.target.action === "add"
+              ? "A permanent rule every AI client gets at the start of each new session"
+              : pl.active === false
+                ? "Turns this permanent rule off"
+                : reworded
+                  ? "Rewords this permanent rule"
+                  : "Turns this permanent rule on"}{" "}
+          (for {scope}):
+        </p>
+        <p
+          className={`rounded-md border px-2 py-1 text-[13px] whitespace-pre-wrap break-words ${
+            p.target.action === "remove"
+              ? "border-border line-through text-text-dim"
+              : "border-green/30 bg-diff-added-bg text-diff-added-fg"
+          }`}
+          data-testid="rule-text"
+        >
+          <PlainText text={pl.text ?? ""} />
+        </p>
+        {reworded && (
+          <p className="text-xs">
+            <span className="font-medium">Replaces: </span>
+            <span className="line-through text-text-dim">
+              <PlainText text={pl.previousText ?? ""} />
+            </span>
+          </p>
+        )}
       </div>
     );
   }
@@ -539,15 +591,17 @@ export function ProposalCard({
           <label className="text-xs font-medium" htmlFor={`edit-${p.id}`}>
             {p.type === "skill"
               ? "Instructions to apply"
-              : p.type === "fact"
-                ? "Fact to apply"
-                : "Profile to apply"}
+              : p.type === "rule"
+                ? "Rule to apply"
+                : p.type === "fact"
+                  ? "Fact to apply"
+                  : "Profile to apply"}
           </label>
           <textarea
             id={`edit-${p.id}`}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            rows={p.type === "fact" ? 3 : 12}
+            rows={p.type === "fact" || p.type === "rule" ? 3 : 12}
             className="w-full rounded-md border border-border bg-bg p-2 font-mono text-[12px]"
           />
         </div>
@@ -583,16 +637,17 @@ export function ProposalCard({
               >
                 Accept
               </button>
-              {!(p.target.kind === "skill" && p.target.delete) && (
-                <button
-                  type="button"
-                  className={BTN}
-                  disabled={busy || hasConflict}
-                  onClick={() => setEditing(true)}
-                >
-                  Edit, then accept
-                </button>
-              )}
+              {!(p.target.kind === "skill" && p.target.delete) &&
+                !(p.target.kind === "rule" && p.target.action === "remove") && (
+                  <button
+                    type="button"
+                    className={BTN}
+                    disabled={busy || hasConflict}
+                    onClick={() => setEditing(true)}
+                  >
+                    Edit, then accept
+                  </button>
+                )}
             </>
           )}
           <button
