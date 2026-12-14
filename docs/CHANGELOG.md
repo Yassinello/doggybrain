@@ -2,6 +2,13 @@
 
 All notable changes to Kebab House (formerly Kebab MCP).
 
+## [0.1.45](https://github.com/Yassinello/doggybrain/compare/v0.1.44...v0.1.45) (2026-12-14)
+
+
+### Features
+
+* **config:** dashboard parity from the conversation (MCP first, lot M4) ([#158](https://github.com/Yassinello/doggybrain/issues/158)) ([1b8b46e](https://github.com/Yassinello/doggybrain/commit/1b8b46e13bb8c65e07ba36fcc16de530c3c6345f))
+
 ## [0.1.44](https://github.com/Yassinello/doggybrain/compare/v0.1.43...v0.1.44) (2026-12-14)
 
 
