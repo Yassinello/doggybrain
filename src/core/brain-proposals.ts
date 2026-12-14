@@ -89,6 +89,12 @@ export interface SkillTarget {
    * then the skill keeps serving the version the owner accepted.
    */
   remoteUrl?: string;
+  /**
+   * MCP-03: the proposal moves the skill to the trash (30 days,
+   * restorable) instead of saving a version. The payload is the skill as it
+   * is, so the owner sees what goes.
+   */
+  delete?: true;
 }
 
 /** MEM-02 (lot C): one fact of a `Memory/<slug>.md` note. */
@@ -771,11 +777,13 @@ export type BatchResult =
   | { ok: false; error: "batch_not_allowed" | "not_found"; message: string; id?: string };
 
 /**
- * Accept several proposals at once. Only for batchable proposals — fact
- * additions (lot C), never a fact replacement, a profile or a skill: one of
- * those in the list refuses the whole batch before anything is written.
- * Each addition is then decided on its own, with its conflict check (a
- * fact already present, or a note changed in between, writes nothing).
+ * Accept several proposals at once. MCP-05 (docs/specs/mcp-first-cdc.md
+ * §4, revising PRP-04): skills and profiles may be accepted together, as
+ * the confirming surface shows each in full; a fact REPLACEMENT never is
+ * (and neither is a remote skill update): one of those in the list refuses
+ * the whole batch before anything is written. Each proposal is then
+ * decided on its own, with its digest and conflict check (a target changed
+ * in between writes nothing).
  */
 export async function acceptBatch(
   items: { id: string; payloadDigest: string; base: string }[],
@@ -796,7 +804,7 @@ export async function acceptBatch(
         message:
           entry.proposal.type === "fact"
             ? "A fact replacement is never accepted in a batch: open it and decide it on its own."
-            : `A ${entry.proposal.type} proposal is never accepted in a batch: open it and decide it on its own.`,
+            : `This ${entry.proposal.type} proposal is never accepted in a batch: open it and decide it on its own.`,
         id: item.id,
       };
     }

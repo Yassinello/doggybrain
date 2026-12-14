@@ -146,6 +146,8 @@ const IDENTITY_FIELDS = [
   "expiresAt",
   "revokedAt",
   "profileId",
+  // MCP-07: "Confirm in this client" is a property of the client.
+  "confirmInClient",
 ] as const;
 
 /**
@@ -435,6 +437,17 @@ export interface CallerMeta {
    */
   approvalChannel?: "client" | "inbox";
   /**
+   * MCP-07: "Confirm in this client" is off for this client (root or tenant
+   * entry). Only present when off; absent = on.
+   */
+  confirmInClient?: false;
+  /**
+   * MCP-06: the profile lets this client save skills without asking (a
+   * new version, an Activity event and the undo are still recorded). Only
+   * present when on; never for Asks first.
+   */
+  saveSkillsDirectly?: true;
+  /**
    * Vault spec lot D (RUL-01): the profile's path rules (src/core/vault-rules.ts),
    * applied after the instance's by the scoped vault backend. Absent = none.
    */
@@ -528,6 +541,7 @@ function metaFromStates(callerTokenId: string | null, states: TokenState[]): Cal
   let vaultRead: string[] | null = null;
   let budgets: DeviceBudgets | null = null;
   let approvalTtlSeconds: number | null = null;
+  let confirmOff = false;
   const levels: AccessLevel[] = [];
   let bound: BrainProfile | null = null;
   for (const item of states) {
@@ -561,6 +575,7 @@ function metaFromStates(callerTokenId: string | null, states: TokenState[]): Cal
       vaultRead = vaultRead === null ? e.vaultRead : intersectZones(vaultRead, e.vaultRead);
     }
     if (e.budgets !== undefined) budgets = mergeBudgets(budgets, e.budgets);
+    if (e.confirmInClient === false) confirmOff = true;
     if (typeof e.approvalTtlSeconds === "number") {
       approvalTtlSeconds =
         approvalTtlSeconds === null
@@ -588,6 +603,8 @@ function metaFromStates(callerTokenId: string | null, states: TokenState[]): Cal
     ...(vaultRead === null ? {} : { vaultRead }),
     ...(budgets === null ? {} : { budgets }),
     ...(approvalTtlSeconds === null ? {} : { approvalTtlSeconds }),
+    // MCP-07: only when off, so other callers keep the exact metadata they had.
+    ...(confirmOff ? { confirmInClient: false as const } : {}),
     // PRF-03: only for a client bound to a profile, so other callers keep
     // the exact metadata they had.
     ...(bound === null
@@ -600,6 +617,9 @@ function metaFromStates(callerTokenId: string | null, states: TokenState[]): Cal
           profileName: bound.name,
           profileRole: bound.role ?? null,
           ...(bound.approvalChannel ? { approvalChannel: bound.approvalChannel } : {}),
+          ...(bound.saveSkillsDirectly === true && bound.mode !== "assist"
+            ? { saveSkillsDirectly: true as const }
+            : {}),
           ...(bound.vaultRules?.length ? { vaultRules: bound.vaultRules } : {}),
         }),
   };

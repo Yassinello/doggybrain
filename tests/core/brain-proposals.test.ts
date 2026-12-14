@@ -308,18 +308,34 @@ describe("PRP-04 — what is shown is what is applied", () => {
     expect(meta.by).toBe("Agent dev-a (proposal)");
   });
 
-  it("PRP-04 — batch acceptance is refused for a profile and for a skill, nothing written", async () => {
+  it("MCP-05 — batch acceptance accepts profiles and skills (each shown in full), each with its own checks", async () => {
     await saveProfile("work", "old");
     const prof = await createProposal(profileInput("dev-a", { current: "old" }), NONE, NOW);
     const skill = await createProposal(skillInput(), NONE, NOW);
-    for (const p of [prof, skill]) {
-      expect(
-        await acceptBatch([{ id: p.id, payloadDigest: p.payloadDigest, base: p.base }], NOW)
-      ).toMatchObject({ ok: false, error: "batch_not_allowed" });
-    }
-    expect(await getProfileContent("work")).toBe("old");
-    expect((await getProposalEntry(prof.id))!.decision).toBeNull();
-    expect((await getProposalEntry(skill.id))!.decision).toBeNull();
+    const r = await acceptBatch(
+      [prof, skill].map((p) => ({ id: p.id, payloadDigest: p.payloadDigest, base: p.base })),
+      NOW
+    );
+    expect(r).toMatchObject({ ok: true });
+    if (!r.ok) return;
+    expect(r.results.map((x) => x.result.ok)).toEqual([true, true]);
+    expect(await getProfileContent("work")).toBe("I prefer short answers.");
+  });
+
+  it("MCP-05 — a remote skill update is never accepted in a batch, nothing written", async () => {
+    const input = skillInput();
+    const remote = await createProposal(
+      { ...input, target: { ...input.target, remoteUrl: "https://example.com/SKILL.md" } },
+      NONE,
+      NOW
+    );
+    expect(
+      await acceptBatch(
+        [{ id: remote.id, payloadDigest: remote.payloadDigest, base: remote.base }],
+        NOW
+      )
+    ).toMatchObject({ ok: false, error: "batch_not_allowed" });
+    expect((await getProposalEntry(remote.id))!.decision).toBeNull();
   });
 });
 

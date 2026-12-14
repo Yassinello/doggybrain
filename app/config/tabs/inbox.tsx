@@ -254,7 +254,7 @@ export function InboxTab() {
         const done = (data.results ?? []).length - failed.length;
         setBatchMessage(
           failed.length === 0
-            ? `Accepted ${done} fact${done === 1 ? "" : "s"}.`
+            ? `Accepted ${done}.`
             : `Accepted ${done}; ${failed.length} not written (${failed
                 .map((f) => f.message ?? f.id)
                 .join("; ")}).`
@@ -373,7 +373,7 @@ export function InboxTab() {
               )
             }
           >
-            {chosen.length === batchable.length ? "Clear selection" : "Select all new facts"}
+            {chosen.length === batchable.length ? "Clear selection" : "Select all"}
           </button>
           <button
             type="button"
@@ -381,10 +381,11 @@ export function InboxTab() {
             disabled={batchBusy || chosen.length === 0}
             onClick={() => void acceptSelected()}
           >
-            Accept {chosen.length} selected fact{chosen.length === 1 ? "" : "s"}
+            Accept {chosen.length} selected
           </button>
           <span className="text-text-muted">
-            Only new facts without conflict can be accepted together.
+            Selected skills and profiles are shown in full. A fact replacement is decided on its
+            own.
           </span>
         </div>
       )}

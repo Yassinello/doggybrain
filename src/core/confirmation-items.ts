@@ -1,0 +1,283 @@
+/**
+ * MCP-02..04 — how each confirmation item is applied, once the owner
+ * confirmed it (src/core/confirmations.ts), and what the AI client is told:
+ * every message ends with the exact call that undoes it (§3.3).
+ *
+ * The checks of the item are made again here, at apply time: the skill's
+ * version must still be the one the agent read (`base`), else nothing is
+ * written and the current content is returned (conflict).
+ */
+import type { ConfirmationAuthor, ConfirmationItem, ConfirmedVia } from "./confirmations";
+import { decideProposal, getProposalEntry } from "./brain-proposals";
+import { getCurrentTenantId } from "./request-context";
+
+export interface ItemApplyContext {
+  author: ConfirmationAuthor;
+  source: string;
+  via: ConfirmedVia | "setting" | "template";
+}
+
+export interface ItemApplyOutcome {
+  outcome: "applied" | "conflict" | "failed";
+  /** Activity event name (`skill_saved`, `skill_deleted`…). */
+  event: string;
+  message: string;
+}
+
+const VIA_TEXT: Record<ItemApplyContext["via"], string> = {
+  client: "confirmed in client",
+  link: "confirmed via link",
+  setting: "saved without asking",
+  template: "template",
+};
+
+/** The version author: "<client> (confirmed in client)". */
+export function versionAuthor(ctx: ItemApplyContext): string {
+  if (ctx.via === "template") return `template via ${ctx.author.label}`;
+  return `${ctx.author.label} (${VIA_TEXT[ctx.via]})`;
+}
+
+function versionMeta(ctx: ItemApplyContext) {
+  return { by: versionAuthor(ctx), source: ctx.source, confirmedVia: ctx.via };
+}
+
+/** `{name: "x", version: 3}` as the agent writes it. */
+function call(tool: string, args: Record<string, string | number>): string {
+  const inner = Object.entries(args)
+    .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
+    .join(", ");
+  return `${tool} {${inner}}`;
+}
+
+/** The undo of a save that produced `version` (1 = created). */
+export function undoOfSave(name: string, version: number): string {
+  return version <= 1
+    ? `To undo: ${call("skill_delete", { name, base: version })}`
+    : `To undo: ${call("skill_restore", { name, version: version - 1, base: version })}`;
+}
+
+async function skillConflict(
+  name: string,
+  id: string,
+  expected: string
+): Promise<ItemApplyOutcome> {
+  const store = await import("@/connectors/skills/store");
+  const { skillMdFor } = await import("@/connectors/skills/lib/library");
+  const skill = await store.getSkill(id);
+  if (!skill) {
+    return {
+      outcome: "conflict",
+      event: "skill_conflict",
+      message: `Conflict: skill "${name}" does not exist any more (${expected}). Nothing was written.`,
+    };
+  }
+  const version = await store.getSkillCurrentVersion(id);
+  return {
+    outcome: "conflict",
+    event: "skill_conflict",
+    message: `Conflict: skill "${name}" is now at version ${version} (${expected}). Nothing was written. Its current content:\n${skillMdFor(skill)}`,
+  };
+}
+
+async function applySkillSave(
+  item: Extract<ConfirmationItem, { kind: "skill_save" }>,
+  ctx: ItemApplyContext
+): Promise<ItemApplyOutcome> {
+  const store = await import("@/connectors/skills/store");
+  const { toKebabId } = await import("@/connectors/skills/lib/bundle");
+  const s = item.skill;
+  const id = s.skillId ?? toKebabId(s.name);
+  const existing = await store.getSkill(id);
+  if (s.skillId === null) {
+    if (existing) return skillConflict(s.name, id, "the save expected a new skill");
+  } else {
+    if (!existing) {
+      return {
+        outcome: "conflict",
+        event: "skill_conflict",
+        message: `Conflict: skill "${s.name}" was deleted meanwhile. Nothing was written.`,
+      };
+    }
+    const now = await store.getSkillCurrentVersion(id);
+    if (now !== item.base)
+      return skillConflict(s.name, id, `the save was based on version ${item.base}`);
+  }
+  const fields = {
+    description: s.description,
+    content: s.body,
+    tags: s.tags,
+    arguments: s.arguments,
+  };
+  if (existing) {
+    const updated = await store.updateSkillVersioned(id, fields, versionMeta(ctx));
+    if (!updated)
+      return {
+        outcome: "failed",
+        event: "skill_saved",
+        message: "The skill disappeared while saving.",
+      };
+  } else {
+    await store.createSkillVersioned(
+      { id, name: s.name, ...fields, source: { type: "inline" } },
+      versionMeta(ctx)
+    );
+  }
+  if (s.files !== null) {
+    const r = await store.setSkillFiles(id, s.files);
+    if ("error" in r) return { outcome: "failed", event: "skill_saved", message: r.error };
+  }
+  const version = await store.getSkillCurrentVersion(id);
+  return {
+    outcome: "applied",
+    event: "skill_saved",
+    message: `${existing ? `Saved as version ${version}` : `Created (version ${version})`}. ${undoOfSave(s.name, version)}`,
+  };
+}
+
+async function applySkillDelete(
+  item: Extract<ConfirmationItem, { kind: "skill_delete" }>,
+  ctx: ItemApplyContext
+): Promise<ItemApplyOutcome> {
+  const store = await import("@/connectors/skills/store");
+  if (!(await store.getSkill(item.id))) {
+    return {
+      outcome: "conflict",
+      event: "skill_conflict",
+      message: `Conflict: skill "${item.name}" does not exist any more. Nothing was written.`,
+    };
+  }
+  const now = await store.getSkillCurrentVersion(item.id);
+  if (now !== item.base) {
+    return skillConflict(item.name, item.id, `the deletion was based on version ${item.base}`);
+  }
+  const done = await store.trashSkill(item.id, versionMeta(ctx));
+  if (!done)
+    return {
+      outcome: "failed",
+      event: "skill_deleted",
+      message: "The skill could not be deleted.",
+    };
+  return {
+    outcome: "applied",
+    event: "skill_deleted",
+    message: `Moved to the trash for 30 days. To undo: ${call("skill_restore", { name: item.name })}`,
+  };
+}
+
+async function applySkillRestore(
+  item: Extract<ConfirmationItem, { kind: "skill_restore" }>,
+  ctx: ItemApplyContext
+): Promise<ItemApplyOutcome> {
+  const store = await import("@/connectors/skills/store");
+  if (item.version === undefined) {
+    if (await store.getSkill(item.id)) {
+      return {
+        outcome: "conflict",
+        event: "skill_conflict",
+        message: `Conflict: a skill "${item.name}" exists again. Nothing was written.`,
+      };
+    }
+    const restored = await store.restoreSkillFromTrash(item.id, versionMeta(ctx));
+    if (!restored) {
+      return {
+        outcome: "conflict",
+        event: "skill_conflict",
+        message: `Conflict: skill "${item.name}" is not in the trash any more (restored, or past 30 days). Nothing was written.`,
+      };
+    }
+    const version = await store.getSkillCurrentVersion(item.id);
+    return {
+      outcome: "applied",
+      event: "skill_restored",
+      message: `Restored from the trash as version ${version}. To undo: ${call("skill_delete", { name: item.name, base: version })}`,
+    };
+  }
+  if (!(await store.getSkill(item.id))) {
+    return {
+      outcome: "conflict",
+      event: "skill_conflict",
+      message: `Conflict: skill "${item.name}" does not exist any more. Nothing was written.`,
+    };
+  }
+  const now = await store.getSkillCurrentVersion(item.id);
+  if (now !== item.base) {
+    return skillConflict(item.name, item.id, `the restore was based on version ${item.base}`);
+  }
+  const updated = await store.rollbackSkill(item.id, item.version, versionMeta(ctx));
+  if (!updated) {
+    return {
+      outcome: "failed",
+      event: "skill_restored",
+      message: `Version ${item.version} does not exist.`,
+    };
+  }
+  const version = await store.getSkillCurrentVersion(item.id);
+  return {
+    outcome: "applied",
+    event: "skill_restored",
+    message: `Version ${item.version} restored as version ${version}. To undo: ${call("skill_restore", { name: item.name, version: now, base: version })}`,
+  };
+}
+
+async function applyProposalDecide(
+  item: Extract<ConfirmationItem, { kind: "proposal_decide" }>
+): Promise<ItemApplyOutcome> {
+  const entry = await getProposalEntry(item.id);
+  // XMF-05: a proposal of another tenant is never decided from this one.
+  if (!entry || entry.proposal.target.tenant !== getCurrentTenantId()) {
+    return { outcome: "failed", event: "proposal_decided", message: "Unknown proposal." };
+  }
+  const r = await decideProposal(item.id, {
+    decision: item.decision,
+    payloadDigest: item.payloadDigest,
+    base: item.base,
+  });
+  if (!r.ok) {
+    const current = r.current?.text ? `\nIts target now:\n${r.current.text}` : "";
+    return {
+      outcome: r.error === "conflict" || r.error === "digest_mismatch" ? "conflict" : "failed",
+      event: "proposal_decided",
+      message: `${r.message}${current}`,
+    };
+  }
+  if (r.status === "rejected") {
+    return {
+      outcome: "applied",
+      event: "proposal_decided",
+      message: "Refused: nothing was written, nothing to undo.",
+    };
+  }
+  const p = entry.proposal;
+  let undo: string;
+  if (p.target.kind === "skill") {
+    const { toKebabId } = await import("@/connectors/skills/lib/bundle");
+    const store = await import("@/connectors/skills/store");
+    const version = await store.getSkillCurrentVersion(
+      p.target.skillId ?? toKebabId(p.target.name)
+    );
+    undo = undoOfSave(p.target.name, version);
+  } else if (p.target.kind === "profile") {
+    undo =
+      "To undo: the owner restores the previous text in Doggybrain → About you → History (or my_context_update with the previous text).";
+  } else {
+    undo = `To undo: memory_forget {id} with the id memory_recall gives for this fact of "${p.target.subject}".`;
+  }
+  return { outcome: "applied", event: "proposal_decided", message: `${r.outcome} ${undo}` };
+}
+
+/** Apply one confirmed item. Throws only on an unexpected store failure. */
+export async function applyConfirmationItem(
+  item: ConfirmationItem,
+  ctx: ItemApplyContext
+): Promise<ItemApplyOutcome> {
+  switch (item.kind) {
+    case "skill_save":
+      return applySkillSave(item, ctx);
+    case "skill_delete":
+      return applySkillDelete(item, ctx);
+    case "skill_restore":
+      return applySkillRestore(item, ctx);
+    case "proposal_decide":
+      return applyProposalDecide(item);
+  }
+}

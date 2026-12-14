@@ -94,6 +94,14 @@ export interface BrainProfile {
    * client like the agents folder (src/core/vault-hidden.ts). Absent = off.
    */
   hideWorkFolder?: boolean;
+  /**
+   * MCP-06 (docs/specs/mcp-first-cdc.md §4): "Save skills without asking".
+   * On: `skill_save` applies at once, still as a new version with an
+   * Activity event and the undo in its answer. Off by default (absent),
+   * never on for Asks first. A rights setting (B2): changed in the
+   * dashboard only, never from a conversation.
+   */
+  saveSkillsDirectly?: boolean;
   origin: "builtin" | "owner" | "migration";
   createdAt: string;
   updatedAt: string;
@@ -255,6 +263,7 @@ export function parseBrainProfile(raw: string | null, id: string): BrainProfile 
       p.approvalChannel === "inbox") &&
     (p.vaultRules === undefined || parseStoredVaultRules(p.vaultRules) !== null) &&
     (p.hideWorkFolder === undefined || typeof p.hideWorkFolder === "boolean") &&
+    (p.saveSkillsDirectly === undefined || typeof p.saveSkillsDirectly === "boolean") &&
     (p.origin === "builtin" || p.origin === "owner" || p.origin === "migration") &&
     typeof p.createdAt === "string" &&
     typeof p.updatedAt === "string";
@@ -290,6 +299,8 @@ export function parseBrainProfile(raw: string | null, id: string): BrainProfile 
   const vaultRules = p.vaultRules === undefined ? null : parseStoredVaultRules(p.vaultRules);
   if (vaultRules && vaultRules.length > 0) out.vaultRules = vaultRules;
   if (p.hideWorkFolder === true && out.mode === "assist") out.hideWorkFolder = true;
+  // MCP-06: never for Asks first, whatever is stored.
+  if (p.saveSkillsDirectly === true && out.mode !== "assist") out.saveSkillsDirectly = true;
   return out;
 }
 
@@ -470,8 +481,11 @@ export type BrainProfilePatch = Partial<
     | "approvalChannel"
     | "vaultRules"
     | "hideWorkFolder"
+    | "saveSkillsDirectly"
   >
 > & {
+  /** MCP-06: `null` = off (the default). */
+  saveSkillsDirectly?: boolean | null;
   /** Lot D: `null` or [] = no rule. */
   vaultRules?: unknown;
   /** RUL-09: `null` = off. */
@@ -500,6 +514,7 @@ const PATCH_FIELDS = new Set([
   "approvalChannel",
   "vaultRules",
   "hideWorkFolder",
+  "saveSkillsDirectly",
 ]);
 const IGNORED_FIELDS = new Set(["id", "origin", "createdAt", "updatedAt"]);
 
@@ -805,6 +820,22 @@ async function applyPatch(base: BrainProfile, patch: BrainProfilePatch): Promise
   }
   // RUL-09: the option belongs to Asks first (a mode change drops it).
   if (next.mode !== "assist") delete next.hideWorkFolder;
+  if (patch.saveSkillsDirectly !== undefined) {
+    const v = patch.saveSkillsDirectly;
+    if (v !== null && typeof v !== "boolean") {
+      throw invalid("saveSkillsDirectly must be true or false.", "saveSkillsDirectly");
+    }
+    if (v === true && next.mode === "assist") {
+      throw invalid(
+        "An Asks first profile never saves skills without asking: its skill changes are proposals you accept in the Inbox.",
+        "saveSkillsDirectly"
+      );
+    }
+    if (v === true) next.saveSkillsDirectly = true;
+    else delete next.saveSkillsDirectly;
+  }
+  // MCP-06: switching to Asks first turns "Save skills without asking" off.
+  if (next.mode === "assist") delete next.saveSkillsDirectly;
   if (next.mode === "assist") {
     try {
       // AGT-08: never a write zone holding the memory folder or the profile note.

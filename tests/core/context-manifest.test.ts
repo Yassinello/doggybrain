@@ -18,6 +18,9 @@ describe("context manifest", () => {
       my_context: false,
       my_context_update: true,
       skill_propose: true,
+      skill_save: true,
+      skill_delete: true,
+      skill_restore: true,
       brain_proposals: false,
       kebab_setup: false,
       skill_templates_list: false,
@@ -30,8 +33,9 @@ describe("context manifest", () => {
     expect(text).toBe(CONTEXT_INSTRUCTIONS);
     expect(text.length).toBeGreaterThanOrEqual(600);
     // Lot B added one line on brain proposals (spec §8 lot B): the budget
-    // went from 1200 to 1300 characters, still far under the 4096 limit.
-    expect(text.length).toBeLessThanOrEqual(1300);
+    // went from 1200 to 1300 characters; lot M1 (MCP-09) rewrote it to
+    // name skill_save: 1550, still far under the 4096 limit.
+    expect(text.length).toBeLessThanOrEqual(1550);
     const known = new Set(
       [contextConnector, vaultConnector, skillsConnector, memoryConnector].flatMap((c) =>
         c.tools.map((t) => t.name)
@@ -47,6 +51,14 @@ describe("context manifest", () => {
     expect(text).toMatch(/approval link/);
     // PRP-02 / PRP-03: the proposal tools are described.
     for (const must of ["skill_propose", "brain_proposals"]) expect(text).toContain(must);
+  });
+
+  it("MCP-09 — the last line: confirm in the conversation with skill_save, skill_propose when nobody asked", () => {
+    const last = CONTEXT_INSTRUCTIONS.split("\n").at(-1)!;
+    expect(last).toMatch(/^- When the user asks for a skill, save it with skill_save/);
+    expect(last).toContain("confirms in this conversation or through the link");
+    expect(last).toMatch(/skill_propose when nobody asked/);
+    expect(last).toContain("brain_proposals");
   });
 
   it("MEM-06 — lasting facts go to memory_remember, recall starts with memory_recall", () => {

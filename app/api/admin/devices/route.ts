@@ -48,6 +48,9 @@
  *          suspend / resume: { tokenId } — refuse the device everywhere, then
  *            restore it with identical settings (AGT-06a).
  *          set-expiry: { tokenId, expiresAt: ISO date | null } (AGT-06a).
+ *          set-confirm-in-client: { tokenId, on: boolean } — MCP-07 "Confirm
+ *            in this client" (default on). Turning it on: browser session
+ *            only. Allowed on a client bound to a profile.
  *          set-vault-zones: { tokenId, vaultWrite?: string[] | null,
  *            vaultRead?: string[] | null } — vault folders (AGT-08). An
  *            `assist` device can never get Memory/ or the profile note.
@@ -128,6 +131,7 @@ import {
   ReservedVaultZoneError,
   suspendDevice,
   resumeDevice,
+  setDeviceConfirmInClient,
   setDeviceExpiry,
   isAccessLevel,
   isSelectableAccessLevel,
@@ -288,6 +292,38 @@ interface PostBody {
   vaultWrite?: string[] | null;
   vaultRead?: string[] | null;
   workFolder?: unknown;
+  /** set-confirm-in-client: MCP-07. */
+  on?: unknown;
+}
+
+/**
+ * MCP-07 — "Confirm in this client": off = this client is never asked to
+ * confirm in its own UI (it gets the browser link). A property of the
+ * client, set even when it uses a profile.
+ */
+async function handleSetConfirmInClient(body: PostBody): Promise<Response> {
+  const targetId = body.tokenId;
+  if (!targetId || typeof targetId !== "string") {
+    return NextResponse.json({ error: "missing_tokenId" }, { status: 400 });
+  }
+  if (typeof body.on !== "boolean") {
+    return NextResponse.json({ error: "invalid_on" }, { status: 400 });
+  }
+  if (!(await isKnownDevice(targetId))) {
+    return NextResponse.json(
+      { error: "not_found", message: "No such AI client." },
+      { status: 404 }
+    );
+  }
+  try {
+    await setDeviceConfirmInClient(targetId, body.on);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: "set_confirm_in_client_failed", message: toMsg(err) },
+      { status: 500 }
+    );
+  }
 }
 
 async function handleSetAccess(body: PostBody): Promise<Response> {
@@ -1010,6 +1046,12 @@ async function postHandler(ctx: PipelineContext): Promise<Response> {
       return handleSuspension(body, false);
     case "set-expiry":
       return handleSetExpiry(body);
+    case "set-confirm-in-client":
+      // MCP-07: turning it back on lets the client confirm in its own UI —
+      // the owner's browser only, never a key. Turning it off only narrows.
+      return body.on === true
+        ? browserSessionStep(ctx, () => handleSetConfirmInClient(body))
+        : handleSetConfirmInClient(body);
     case "set-vault-zones":
       return handleSetVaultZones(body);
     case "invite":

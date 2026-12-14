@@ -85,6 +85,9 @@ const EXCLUDED_PREFIXES = [
   // AGT-07: the device audit trail and the approval index (root namespace).
   "audit:",
   "approvals:index:",
+  // MCP-01 / MCP-03: confirmation requests and the skill trash (agent state).
+  "confirm:",
+  "skilltrash:",
 ];
 
 function relativeKey(key: string): string {

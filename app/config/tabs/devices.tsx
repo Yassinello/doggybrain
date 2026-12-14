@@ -88,6 +88,8 @@ interface DeviceRow {
   /** Profiles v3 — the profile it uses; null = custom settings (not migrated). */
   profileId?: string | null;
   profileName?: string | null;
+  /** MCP-07 — present (false) only when "Confirm in this client" is off. */
+  confirmInClient?: false;
 }
 
 interface UnattendedHint {
@@ -399,6 +401,22 @@ export function DevicesTab({
     setBusy(null);
   };
 
+  /**
+   * MCP-07: "Confirm in this client". Off: the client is never asked to
+   * confirm in its own UI; it gets the browser link. Turning it back on is
+   * a browser-session action on the server.
+   */
+  const setConfirmInClient = async (r: DeviceRow, on: boolean) => {
+    setBusy(r.tokenId);
+    await mutate({
+      url: "/api/admin/devices",
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "set-confirm-in-client", tokenId: r.tokenId, on }),
+    });
+    setBusy(null);
+  };
+
   const scopeSummary = (r: DeviceRow): string => {
     const conn = r.tools
       ? `Selected tools (${r.tools.length})`
@@ -548,6 +566,22 @@ export function DevicesTab({
                 Revoke
               </button>
             </div>
+            <label className="flex items-start gap-2 text-[13px] text-text-dim max-w-prose">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={r.confirmInClient !== false}
+                disabled={busy === r.tokenId}
+                onChange={(e) => void setConfirmInClient(r, e.target.checked)}
+              />
+              <span>
+                <span className="font-medium text-text">Confirm in this client</span>
+                {" — "}
+                when this app can ask you, it shows skill changes for you to confirm in the
+                conversation. Turn it off for a script or an agent nobody watches: it then gives you
+                a link to confirm in your browser.
+              </span>
+            </label>
             {shared && <SharedKeyNote main={false} onOwnConnection={() => setChooserOpen(true)} />}
             {profiles.profiles && (
               <ChangeProfile

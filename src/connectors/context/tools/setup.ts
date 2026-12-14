@@ -9,6 +9,9 @@ import { installSkillTemplate, templateCatalog } from "@/connectors/skills/lib/t
 import { isUnattendedTemplate } from "@/connectors/skills/lib/unattended-templates";
 import { listConnectorStatuses, type ConnectorStatus } from "@/core/config-proposals";
 import { readActiveProfile } from "./my-context";
+import { recordAuditEvent } from "@/core/audit";
+import { confirmationAuthor } from "@/core/confirmations";
+import { undoOfSave, versionAuthor } from "@/core/confirmation-items";
 
 /**
  * Kebab House phase 1 (ONB-02..06) — conversational onboarding.
@@ -396,11 +399,36 @@ export const skillTemplateInstallSchema = {
     .describe("Template name from skill_templates_list, e.g. 'morning-brief'."),
 };
 
+/**
+ * MCP-08 (docs/specs/mcp-first-cdc.md §2.3): a template is installed
+ * directly — a text reviewed by Doggybrain and versioned in the repository
+ * — with the traces of `skill_save`: the version's author is "template via
+ * <client>", an Activity event, and the response says how to undo it.
+ */
 export async function handleSkillTemplateInstall(args: { name: string }): Promise<ToolResult> {
-  const r = await installSkillTemplate(args.name);
+  const author = confirmationAuthor();
+  const r = await installSkillTemplate(args.name, {
+    by: versionAuthor({ author, source: "", via: "template" }),
+    source: "Doggybrain template",
+    confirmedVia: "template",
+  });
   if (!r.ok) {
     return { content: [{ type: "text", text: JSON.stringify({ error: r.error }) }], isError: true };
   }
   const verb = r.action === "unchanged" ? "already installed" : r.action;
-  return text(`Skill "${r.name}" ${verb}. Load it with skill_load { name: "${r.name}" }.`);
+  const load = `Skill "${r.name}" ${verb}. Load it with skill_load { name: "${r.name}" }.`;
+  if (r.action === "unchanged") return text(load);
+  const { getSkillCurrentVersion } = await import("@/connectors/skills/store");
+  const version = await getSkillCurrentVersion(r.id);
+  recordAuditEvent({
+    deviceId: author.deviceId,
+    kind: "confirmation",
+    tool: "skill_template_install",
+    outcome: "applied",
+    reason: "template_installed",
+    channel: "template",
+    target: `skill ${r.name}`,
+    client: author.label,
+  });
+  return text(`${load} ${undoOfSave(r.name, version)}`);
 }

@@ -359,13 +359,12 @@ describe("MEM-02 — fact proposals in the Inbox", () => {
     expect(within(list).getAllByRole("listitem", { name: /^Proposal / })).toHaveLength(1);
   });
 
-  it("MEM-02 — batch acceptance: only conflict-free fact additions are selected and sent together", async () => {
+  it("MEM-02 — batch acceptance: conflict-free fact additions are selected and sent together, never a replacement", async () => {
     rows = [
       factRow(1),
       factRow(2),
       factRow(3, { replaces: "abcd1234" }),
       factRow(4, { conflict: true }),
-      profileRow({}),
     ];
     postReply = {
       status: 200,
@@ -379,7 +378,7 @@ describe("MEM-02 — fact proposals in the Inbox", () => {
     };
     const list = await renderTab();
     const bar = await screen.findByTestId("fact-batch");
-    // Checkboxes on the two additions only: not the replacement, the conflict or the profile.
+    // Checkboxes on the two additions only: not the replacement or the conflict.
     // Inbox order: newest first.
     const boxes = within(list).getAllByRole("checkbox");
     expect(boxes.map((b) => b.getAttribute("aria-label"))).toEqual([
@@ -388,9 +387,9 @@ describe("MEM-02 — fact proposals in the Inbox", () => {
     ]);
     const replaced = within(list).getByRole("listitem", { name: "Proposal prp_0000000000000003" });
     expect(replaced).toHaveTextContent("Replaces: - [preference] Old fact");
-    expect(within(bar).getByRole("button", { name: "Accept 0 selected facts" })).toBeDisabled();
-    fireEvent.click(within(bar).getByRole("button", { name: "Select all new facts" }));
-    fireEvent.click(within(bar).getByRole("button", { name: "Accept 2 selected facts" }));
+    expect(within(bar).getByRole("button", { name: "Accept 0 selected" })).toBeDisabled();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "Accept 2 selected" }));
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0]).toEqual({
       url: "/api/config/proposals/batch",
@@ -401,6 +400,92 @@ describe("MEM-02 — fact proposals in the Inbox", () => {
         ],
       },
     });
-    expect(await screen.findByText("Accepted 2 facts.")).toBeInTheDocument();
+    expect(await screen.findByText("Accepted 2.")).toBeInTheDocument();
+  });
+});
+
+describe("MCP-05 — skills and profiles in a batch", () => {
+  function skillRowN(n: number, name: string): Row {
+    const row = skillRow();
+    const p = row.proposal as Record<string, unknown>;
+    return {
+      ...row,
+      proposal: {
+        ...p,
+        id: `prp_${String(n).padStart(16, "0")}`,
+        target: { kind: "skill", name, skillId: null },
+        payload: {
+          name,
+          body: `Steps of ${name}.`,
+          skillMd: `---\nname: ${name}\ndescription: Prep\n---\nSteps of ${name}.`,
+          files: null,
+        },
+        payloadDigest: String(n).repeat(64),
+        createdAt: `2026-11-28T1${n}:00:00Z`,
+      },
+    };
+  }
+
+  it("MCP-05 — a batch of 3 skills shows each content in full; one unchecked ⇒ two accepted", async () => {
+    rows = [skillRowN(1, "alpha"), skillRowN(2, "beta"), skillRowN(3, "gamma")];
+    postReply = {
+      status: 200,
+      body: {
+        ok: true,
+        results: [
+          { id: "prp_0000000000000003", ok: true },
+          { id: "prp_0000000000000001", ok: true },
+        ],
+      },
+    };
+    const list = await renderTab();
+    const bar = await screen.findByTestId("fact-batch");
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all" }));
+    // Every selected skill is shown in full (its diff is open, not collapsed).
+    for (const n of [1, 2, 3]) {
+      const card = within(list).getByRole("listitem", { name: `Proposal prp_000000000000000${n}` });
+      expect(card.querySelector("details[open]")).not.toBeNull();
+      expect(within(card).getByRole("region", { name: "SKILL.md diff" })).toHaveTextContent(
+        `Steps of ${["alpha", "beta", "gamma"][n - 1]}.`
+      );
+    }
+    fireEvent.click(
+      within(list).getByRole("checkbox", {
+        name: "Select proposal prp_0000000000000002 for batch acceptance",
+      })
+    );
+    fireEvent.click(within(bar).getByRole("button", { name: "Accept 2 selected" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({
+      items: [
+        { id: "prp_0000000000000003", payloadDigest: "3".repeat(64), base: "a".repeat(64) },
+        { id: "prp_0000000000000001", payloadDigest: "1".repeat(64), base: "a".repeat(64) },
+      ],
+    });
+    expect(await screen.findByText("Accepted 2.")).toBeInTheDocument();
+  });
+
+  it("MCP-03 — a deletion proposal shows the skill that goes, and cannot be edited", async () => {
+    const row = skillRow();
+    const p = row.proposal as Record<string, unknown>;
+    rows = [
+      {
+        ...row,
+        proposal: {
+          ...p,
+          target: { kind: "skill", name: "meeting-prep", skillId: "meeting-prep", delete: true },
+        },
+        current: {
+          digest: "a".repeat(64),
+          text: "---\nname: meeting-prep\n---\nOld steps.",
+          files: {},
+        },
+      },
+    ];
+    const list = await renderTab();
+    const card = within(list).getByRole("listitem", { name: "Proposal prp_0000000000000002" });
+    expect(card).toHaveTextContent('Delete skill "meeting-prep"');
+    expect(within(card).getByTestId("skill-delete")).toHaveTextContent("Old steps.");
+    expect(within(card).queryByRole("button", { name: "Edit, then accept" })).toBeNull();
   });
 });

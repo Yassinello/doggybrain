@@ -89,6 +89,9 @@ export function shouldPropose(toolName: string, meta: CallerMeta | null | undefi
 const PROPOSAL_TOOL_CONNECTORS: Readonly<Record<string, string>> = {
   my_context_update: "context",
   skill_propose: "context",
+  skill_save: "context",
+  skill_delete: "context",
+  skill_restore: "context",
   memory_remember: "memory",
 };
 

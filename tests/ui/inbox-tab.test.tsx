@@ -155,7 +155,7 @@ describe("Inbox", () => {
     expect(within(items[1]!).queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
-  it("batch acceptance is offered for fact additions only, through the batch route", async () => {
+  it("batch acceptance is offered for proposals, never for an outgoing action, through the batch route", async () => {
     render(<InboxTab />);
     const bar = await screen.findByTestId("fact-batch");
     const list = screen.getByRole("list", { name: "Inbox" });
@@ -163,8 +163,8 @@ describe("Inbox", () => {
     expect(within(list).getAllByRole("checkbox")).toHaveLength(2);
     const outgoing = within(list).getByRole("listitem", { name: `Outgoing action ${PREVIEW}` });
     expect(within(outgoing).queryByRole("checkbox")).toBeNull();
-    fireEvent.click(within(bar).getByRole("button", { name: "Select all new facts" }));
-    fireEvent.click(within(bar).getByRole("button", { name: "Accept 2 selected facts" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all" }));
+    fireEvent.click(within(bar).getByRole("button", { name: "Accept 2 selected" }));
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0]!.url).toBe("/api/config/proposals/batch");
     expect(posts()[0]!.body.items.map((i: { id: string }) => i.id)).toEqual([

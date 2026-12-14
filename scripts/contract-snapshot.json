@@ -2,10 +2,7 @@
   {
     "name": "admin_stream_test",
     "pack": "admin",
-    "schemaKeys": [
-      "chunks",
-      "delayMs"
-    ],
+    "schemaKeys": ["chunks", "delayMs"],
     "destructive": false,
     "annotations": {
       "title": "Admin stream test",
@@ -17,11 +14,7 @@
   {
     "name": "airtable_create_record",
     "pack": "airtable",
-    "schemaKeys": [
-      "base_id",
-      "fields",
-      "table"
-    ],
+    "schemaKeys": ["base_id", "fields", "table"],
     "destructive": true,
     "effect": "external",
     "annotations": {
@@ -34,11 +27,7 @@
   {
     "name": "airtable_get_record",
     "pack": "airtable",
-    "schemaKeys": [
-      "base_id",
-      "record_id",
-      "table"
-    ],
+    "schemaKeys": ["base_id", "record_id", "table"],
     "destructive": false,
     "annotations": {
       "title": "Airtable get record",
@@ -50,9 +39,7 @@
   {
     "name": "airtable_list_bases",
     "pack": "airtable",
-    "schemaKeys": [
-      "_placeholder"
-    ],
+    "schemaKeys": ["_placeholder"],
     "destructive": false,
     "annotations": {
       "title": "Airtable list bases",
@@ -84,9 +71,7 @@
   {
     "name": "airtable_list_tables",
     "pack": "airtable",
-    "schemaKeys": [
-      "base_id"
-    ],
+    "schemaKeys": ["base_id"],
     "destructive": false,
     "annotations": {
       "title": "Airtable list tables",
@@ -98,13 +83,7 @@
   {
     "name": "airtable_search_records",
     "pack": "airtable",
-    "schemaKeys": [
-      "base_id",
-      "limit",
-      "query",
-      "search_field",
-      "table"
-    ],
+    "schemaKeys": ["base_id", "limit", "query", "search_field", "table"],
     "destructive": false,
     "annotations": {
       "title": "Airtable search records",
@@ -116,12 +95,7 @@
   {
     "name": "airtable_update_record",
     "pack": "airtable",
-    "schemaKeys": [
-      "base_id",
-      "fields",
-      "record_id",
-      "table"
-    ],
+    "schemaKeys": ["base_id", "fields", "record_id", "table"],
     "destructive": true,
     "effect": "external",
     "annotations": {
@@ -134,9 +108,7 @@
   {
     "name": "apify_fetch_doc",
     "pack": "apify",
-    "schemaKeys": [
-      "url"
-    ],
+    "schemaKeys": ["url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -149,9 +121,7 @@
   {
     "name": "apify_linkedin_company",
     "pack": "apify",
-    "schemaKeys": [
-      "url"
-    ],
+    "schemaKeys": ["url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -164,9 +134,7 @@
   {
     "name": "apify_linkedin_company_insights",
     "pack": "apify",
-    "schemaKeys": [
-      "url"
-    ],
+    "schemaKeys": ["url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -179,10 +147,7 @@
   {
     "name": "apify_linkedin_company_posts",
     "pack": "apify",
-    "schemaKeys": [
-      "maxPosts",
-      "url"
-    ],
+    "schemaKeys": ["maxPosts", "url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -195,9 +160,7 @@
   {
     "name": "apify_linkedin_post",
     "pack": "apify",
-    "schemaKeys": [
-      "url"
-    ],
+    "schemaKeys": ["url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -210,9 +173,7 @@
   {
     "name": "apify_linkedin_profile",
     "pack": "apify",
-    "schemaKeys": [
-      "url"
-    ],
+    "schemaKeys": ["url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -225,10 +186,7 @@
   {
     "name": "apify_linkedin_profile_posts",
     "pack": "apify",
-    "schemaKeys": [
-      "maxPosts",
-      "url"
-    ],
+    "schemaKeys": ["maxPosts", "url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -241,10 +199,7 @@
   {
     "name": "apify_run_actor",
     "pack": "apify",
-    "schemaKeys": [
-      "actorId",
-      "input"
-    ],
+    "schemaKeys": ["actorId", "input"],
     "destructive": true,
     "effect": "open",
     "egress": true,
@@ -258,9 +213,7 @@
   {
     "name": "apify_search_actors",
     "pack": "apify",
-    "schemaKeys": [
-      "query"
-    ],
+    "schemaKeys": ["query"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -273,12 +226,7 @@
   {
     "name": "apify_search_docs",
     "pack": "apify",
-    "schemaKeys": [
-      "limit",
-      "offset",
-      "query",
-      "source"
-    ],
+    "schemaKeys": ["limit", "offset", "query", "source"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -291,9 +239,7 @@
   {
     "name": "brain_proposals",
     "pack": "context",
-    "schemaKeys": [
-      "status"
-    ],
+    "schemaKeys": ["action", "confirmation_id", "items", "source", "status"],
     "destructive": false,
     "annotations": {
       "title": "List brain proposals",
@@ -305,15 +251,7 @@
   {
     "name": "calendar_create",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "calendar_id",
-      "description",
-      "end",
-      "location",
-      "start",
-      "summary"
-    ],
+    "schemaKeys": ["account", "calendar_id", "description", "end", "location", "start", "summary"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -326,11 +264,7 @@
   {
     "name": "calendar_delete",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "calendar_id",
-      "event_id"
-    ],
+    "schemaKeys": ["account", "calendar_id", "event_id"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -343,10 +277,7 @@
   {
     "name": "calendar_events",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "days"
-    ],
+    "schemaKeys": ["account", "days"],
     "destructive": false,
     "annotations": {
       "title": "Calendar events",
@@ -358,12 +289,7 @@
   {
     "name": "calendar_find_free",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "days",
-      "duration_minutes",
-      "start_date"
-    ],
+    "schemaKeys": ["account", "days", "duration_minutes", "start_date"],
     "destructive": false,
     "annotations": {
       "title": "Calendar find free",
@@ -375,12 +301,7 @@
   {
     "name": "calendar_rsvp",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "calendar_id",
-      "event_id",
-      "response"
-    ],
+    "schemaKeys": ["account", "calendar_id", "event_id", "response"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -415,11 +336,7 @@
   {
     "name": "composio_action",
     "pack": "composio",
-    "schemaKeys": [
-      "action",
-      "connected_account_id",
-      "params"
-    ],
+    "schemaKeys": ["action", "connected_account_id", "params"],
     "destructive": true,
     "effect": "open",
     "annotations": {
@@ -432,9 +349,7 @@
   {
     "name": "composio_list",
     "pack": "composio",
-    "schemaKeys": [
-      "app"
-    ],
+    "schemaKeys": ["app"],
     "destructive": false,
     "annotations": {
       "title": "Composio list",
@@ -446,11 +361,7 @@
   {
     "name": "contacts_search",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "max_results",
-      "query"
-    ],
+    "schemaKeys": ["account", "max_results", "query"],
     "destructive": false,
     "annotations": {
       "title": "Contacts search",
@@ -462,10 +373,7 @@
   {
     "name": "drive_read",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "file_id"
-    ],
+    "schemaKeys": ["account", "file_id"],
     "destructive": false,
     "annotations": {
       "title": "Drive read",
@@ -477,11 +385,7 @@
   {
     "name": "drive_search",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "max_results",
-      "query"
-    ],
+    "schemaKeys": ["account", "max_results", "query"],
     "destructive": false,
     "annotations": {
       "title": "Drive search",
@@ -514,11 +418,7 @@
   {
     "name": "github_add_comment",
     "pack": "github",
-    "schemaKeys": [
-      "body",
-      "issue_number",
-      "repo"
-    ],
+    "schemaKeys": ["body", "issue_number", "repo"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -531,14 +431,7 @@
   {
     "name": "github_create_issue",
     "pack": "github",
-    "schemaKeys": [
-      "assignees",
-      "body",
-      "labels",
-      "milestone",
-      "repo",
-      "title"
-    ],
+    "schemaKeys": ["assignees", "body", "labels", "milestone", "repo", "title"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -551,11 +444,7 @@
   {
     "name": "github_get_issue",
     "pack": "github",
-    "schemaKeys": [
-      "include_comments",
-      "issue_number",
-      "repo"
-    ],
+    "schemaKeys": ["include_comments", "issue_number", "repo"],
     "destructive": false,
     "annotations": {
       "title": "Github get issue",
@@ -567,14 +456,7 @@
   {
     "name": "github_list_issues",
     "pack": "github",
-    "schemaKeys": [
-      "assignee",
-      "labels",
-      "limit",
-      "milestone",
-      "repo",
-      "state"
-    ],
+    "schemaKeys": ["assignee", "labels", "limit", "milestone", "repo", "state"],
     "destructive": false,
     "annotations": {
       "title": "Github list issues",
@@ -586,10 +468,7 @@
   {
     "name": "github_search_issues",
     "pack": "github",
-    "schemaKeys": [
-      "limit",
-      "query"
-    ],
+    "schemaKeys": ["limit", "query"],
     "destructive": false,
     "annotations": {
       "title": "Github search issues",
@@ -623,11 +502,7 @@
   {
     "name": "gmail_attachment",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "attachment_id",
-      "message_id"
-    ],
+    "schemaKeys": ["account", "attachment_id", "message_id"],
     "destructive": false,
     "annotations": {
       "title": "Gmail attachment",
@@ -639,14 +514,7 @@
   {
     "name": "gmail_draft",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "bcc",
-      "body",
-      "cc",
-      "subject",
-      "to"
-    ],
+    "schemaKeys": ["account", "bcc", "body", "cc", "subject", "to"],
     "destructive": true,
     "effect": "external",
     "annotations": {
@@ -659,11 +527,7 @@
   {
     "name": "gmail_inbox",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "max_results",
-      "query"
-    ],
+    "schemaKeys": ["account", "max_results", "query"],
     "destructive": false,
     "annotations": {
       "title": "Gmail inbox",
@@ -675,12 +539,7 @@
   {
     "name": "gmail_label",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "add",
-      "message_id",
-      "remove"
-    ],
+    "schemaKeys": ["account", "add", "message_id", "remove"],
     "destructive": true,
     "effect": "external",
     "annotations": {
@@ -693,10 +552,7 @@
   {
     "name": "gmail_read",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "message_id"
-    ],
+    "schemaKeys": ["account", "message_id"],
     "destructive": false,
     "annotations": {
       "title": "Gmail read",
@@ -708,13 +564,7 @@
   {
     "name": "gmail_reply",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "body",
-      "cc",
-      "message_id",
-      "preview_id"
-    ],
+    "schemaKeys": ["account", "body", "cc", "message_id", "preview_id"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -728,12 +578,7 @@
   {
     "name": "gmail_search",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "body_mode",
-      "max_results",
-      "query"
-    ],
+    "schemaKeys": ["account", "body_mode", "max_results", "query"],
     "destructive": false,
     "annotations": {
       "title": "Gmail search",
@@ -745,15 +590,7 @@
   {
     "name": "gmail_send",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "bcc",
-      "body",
-      "cc",
-      "preview_id",
-      "subject",
-      "to"
-    ],
+    "schemaKeys": ["account", "bcc", "body", "cc", "preview_id", "subject", "to"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -767,10 +604,7 @@
   {
     "name": "gmail_trash",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "message_id"
-    ],
+    "schemaKeys": ["account", "message_id"],
     "destructive": true,
     "effect": "open",
     "annotations": {
@@ -783,12 +617,7 @@
   {
     "name": "google_chat_list_messages",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "page_size",
-      "page_token",
-      "space_name"
-    ],
+    "schemaKeys": ["account", "page_size", "page_token", "space_name"],
     "destructive": false,
     "annotations": {
       "title": "Google chat list messages",
@@ -800,11 +629,7 @@
   {
     "name": "google_chat_list_spaces",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "page_size",
-      "page_token"
-    ],
+    "schemaKeys": ["account", "page_size", "page_token"],
     "destructive": false,
     "annotations": {
       "title": "Google chat list spaces",
@@ -816,12 +641,7 @@
   {
     "name": "google_chat_send_message",
     "pack": "google",
-    "schemaKeys": [
-      "account",
-      "preview_id",
-      "space_name",
-      "text"
-    ],
+    "schemaKeys": ["account", "preview_id", "space_name", "text"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -835,13 +655,7 @@
   {
     "name": "kebab_config",
     "pack": "house",
-    "schemaKeys": [
-      "action",
-      "device",
-      "instance",
-      "preview_id",
-      "tool"
-    ],
+    "schemaKeys": ["action", "device", "instance", "preview_id", "tool"],
     "destructive": false,
     "annotations": {
       "title": "Doggybrain settings",
@@ -853,10 +667,7 @@
   {
     "name": "kebab_setup",
     "pack": "context",
-    "schemaKeys": [
-      "action",
-      "step"
-    ],
+    "schemaKeys": ["action", "step"],
     "destructive": false,
     "annotations": {
       "title": "Set up Doggybrain",
@@ -880,9 +691,7 @@
   {
     "name": "kebab_weekly_recap",
     "pack": "house",
-    "schemaKeys": [
-      "week"
-    ],
+    "schemaKeys": ["week"],
     "destructive": false,
     "annotations": {
       "title": "Weekly recap",
@@ -894,15 +703,7 @@
   {
     "name": "linear_create_issue",
     "pack": "linear",
-    "schemaKeys": [
-      "assignee",
-      "description",
-      "labels",
-      "priority",
-      "state",
-      "team",
-      "title"
-    ],
+    "schemaKeys": ["assignee", "description", "labels", "priority", "state", "team", "title"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -915,10 +716,7 @@
   {
     "name": "linear_get_issue",
     "pack": "linear",
-    "schemaKeys": [
-      "identifier",
-      "include_comments"
-    ],
+    "schemaKeys": ["identifier", "include_comments"],
     "destructive": false,
     "annotations": {
       "title": "Linear get issue",
@@ -930,13 +728,7 @@
   {
     "name": "linear_list_issues",
     "pack": "linear",
-    "schemaKeys": [
-      "assignee",
-      "limit",
-      "project",
-      "state",
-      "team"
-    ],
+    "schemaKeys": ["assignee", "limit", "project", "state", "team"],
     "destructive": false,
     "annotations": {
       "title": "Linear list issues",
@@ -948,10 +740,7 @@
   {
     "name": "linear_list_projects",
     "pack": "linear",
-    "schemaKeys": [
-      "limit",
-      "team"
-    ],
+    "schemaKeys": ["limit", "team"],
     "destructive": false,
     "annotations": {
       "title": "Linear list projects",
@@ -963,10 +752,7 @@
   {
     "name": "linear_search_issues",
     "pack": "linear",
-    "schemaKeys": [
-      "limit",
-      "query"
-    ],
+    "schemaKeys": ["limit", "query"],
     "destructive": false,
     "annotations": {
       "title": "Linear search issues",
@@ -978,15 +764,7 @@
   {
     "name": "linear_update_issue",
     "pack": "linear",
-    "schemaKeys": [
-      "assignee",
-      "description",
-      "identifier",
-      "labels",
-      "priority",
-      "state",
-      "title"
-    ],
+    "schemaKeys": ["assignee", "description", "identifier", "labels", "priority", "state", "title"],
     "destructive": true,
     "effect": "outbound",
     "annotations": {
@@ -999,13 +777,7 @@
   {
     "name": "linkedin_cancel_invitation",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "actor_user_id",
-      "confirm",
-      "invitation_id",
-      "preview_id"
-    ],
+    "schemaKeys": ["account_id", "actor_user_id", "confirm", "invitation_id", "preview_id"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1019,14 +791,7 @@
   {
     "name": "linkedin_comment_post",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "actor_user_id",
-      "confirm",
-      "post",
-      "preview_id",
-      "text"
-    ],
+    "schemaKeys": ["account_id", "actor_user_id", "confirm", "post", "preview_id", "text"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1040,13 +805,7 @@
   {
     "name": "linkedin_create_post",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "actor_user_id",
-      "confirm",
-      "preview_id",
-      "text"
-    ],
+    "schemaKeys": ["account_id", "actor_user_id", "confirm", "preview_id", "text"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1086,9 +845,7 @@
   {
     "name": "linkedin_feed",
     "pack": "browser",
-    "schemaKeys": [
-      "max_posts"
-    ],
+    "schemaKeys": ["max_posts"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -1101,10 +858,7 @@
   {
     "name": "linkedin_get_profile",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "identifier"
-    ],
+    "schemaKeys": ["account_id", "identifier"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -1117,10 +871,7 @@
   {
     "name": "linkedin_get_relationship_status",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "profile_url"
-    ],
+    "schemaKeys": ["account_id", "profile_url"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin get relationship status",
@@ -1132,12 +883,7 @@
   {
     "name": "linkedin_list_connections",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "limit",
-      "query",
-      "scan_limit"
-    ],
+    "schemaKeys": ["account_id", "limit", "query", "scan_limit"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin list connections",
@@ -1149,12 +895,7 @@
   {
     "name": "linkedin_list_inbox",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "limit",
-      "since_days",
-      "unread_only"
-    ],
+    "schemaKeys": ["account_id", "limit", "since_days", "unread_only"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin list inbox",
@@ -1166,11 +907,7 @@
   {
     "name": "linkedin_list_pending",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "limit",
-      "older_than_days"
-    ],
+    "schemaKeys": ["account_id", "limit", "older_than_days"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin list pending",
@@ -1182,11 +919,7 @@
   {
     "name": "linkedin_list_posts",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "identifier",
-      "limit"
-    ],
+    "schemaKeys": ["account_id", "identifier", "limit"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin list posts",
@@ -1198,14 +931,7 @@
   {
     "name": "linkedin_react_post",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "actor_user_id",
-      "confirm",
-      "post",
-      "preview_id",
-      "reaction"
-    ],
+    "schemaKeys": ["account_id", "actor_user_id", "confirm", "post", "preview_id", "reaction"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1219,12 +945,7 @@
   {
     "name": "linkedin_read_messages",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "chat_id",
-      "limit",
-      "profile_url"
-    ],
+    "schemaKeys": ["account_id", "chat_id", "limit", "profile_url"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin read messages",
@@ -1258,13 +979,7 @@
   {
     "name": "linkedin_search",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "category",
-      "keywords",
-      "limit",
-      "url"
-    ],
+    "schemaKeys": ["account_id", "category", "keywords", "limit", "url"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin search",
@@ -1276,13 +991,7 @@
   {
     "name": "linkedin_search_messages",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "chat_id",
-      "limit",
-      "query",
-      "since_days"
-    ],
+    "schemaKeys": ["account_id", "chat_id", "limit", "query", "since_days"],
     "destructive": false,
     "annotations": {
       "title": "Linkedin search messages",
@@ -1294,14 +1003,7 @@
   {
     "name": "linkedin_send_connection",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "actor_user_id",
-      "crm_log",
-      "note",
-      "preview_id",
-      "profile_url"
-    ],
+    "schemaKeys": ["account_id", "actor_user_id", "crm_log", "note", "preview_id", "profile_url"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1361,9 +1063,7 @@
   {
     "name": "mcp_cache_evict",
     "pack": "admin",
-    "schemaKeys": [
-      "scope"
-    ],
+    "schemaKeys": ["scope"],
     "destructive": true,
     "effect": "open",
     "annotations": {
@@ -1376,10 +1076,7 @@
   {
     "name": "mcp_logs",
     "pack": "admin",
-    "schemaKeys": [
-      "count",
-      "filter"
-    ],
+    "schemaKeys": ["count", "filter"],
     "destructive": false,
     "annotations": {
       "title": "Mcp logs",
@@ -1391,9 +1088,7 @@
   {
     "name": "memory_forget",
     "pack": "memory",
-    "schemaKeys": [
-      "id"
-    ],
+    "schemaKeys": ["id"],
     "destructive": true,
     "effect": "open",
     "annotations": {
@@ -1406,11 +1101,7 @@
   {
     "name": "memory_recall",
     "pack": "memory",
-    "schemaKeys": [
-      "k",
-      "query",
-      "subject"
-    ],
+    "schemaKeys": ["k", "query", "subject"],
     "destructive": false,
     "annotations": {
       "title": "Recall facts",
@@ -1422,14 +1113,7 @@
   {
     "name": "memory_remember",
     "pack": "memory",
-    "schemaKeys": [
-      "category",
-      "fact",
-      "replaces",
-      "source",
-      "subject",
-      "tags"
-    ],
+    "schemaKeys": ["category", "fact", "replaces", "source", "subject", "tags"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1454,12 +1138,7 @@
   {
     "name": "my_context_update",
     "pack": "context",
-    "schemaKeys": [
-      "content",
-      "mode",
-      "profile",
-      "source"
-    ],
+    "schemaKeys": ["content", "mode", "profile", "source"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1494,10 +1173,7 @@
   {
     "name": "notion_get_db_schema",
     "pack": "notion",
-    "schemaKeys": [
-      "account",
-      "database_id"
-    ],
+    "schemaKeys": ["account", "database_id"],
     "destructive": false,
     "annotations": {
       "title": "Notion get db schema",
@@ -1509,13 +1185,7 @@
   {
     "name": "notion_query",
     "pack": "notion",
-    "schemaKeys": [
-      "account",
-      "database_id",
-      "filter",
-      "limit",
-      "sort"
-    ],
+    "schemaKeys": ["account", "database_id", "filter", "limit", "sort"],
     "destructive": false,
     "annotations": {
       "title": "Notion query",
@@ -1527,10 +1197,7 @@
   {
     "name": "notion_read",
     "pack": "notion",
-    "schemaKeys": [
-      "account",
-      "page_id"
-    ],
+    "schemaKeys": ["account", "page_id"],
     "destructive": false,
     "annotations": {
       "title": "Notion read",
@@ -1542,11 +1209,7 @@
   {
     "name": "notion_search",
     "pack": "notion",
-    "schemaKeys": [
-      "account",
-      "limit",
-      "query"
-    ],
+    "schemaKeys": ["account", "limit", "query"],
     "destructive": false,
     "annotations": {
       "title": "Notion search",
@@ -1581,9 +1244,7 @@
   {
     "name": "read_paywalled",
     "pack": "paywall",
-    "schemaKeys": [
-      "url"
-    ],
+    "schemaKeys": ["url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -1596,12 +1257,7 @@
   {
     "name": "save_article",
     "pack": "vault",
-    "schemaKeys": [
-      "folder",
-      "tags",
-      "title",
-      "url"
-    ],
+    "schemaKeys": ["folder", "tags", "title", "url"],
     "destructive": true,
     "effect": "memory",
     "egress": true,
@@ -1613,12 +1269,22 @@
     }
   },
   {
+    "name": "skill_delete",
+    "pack": "context",
+    "schemaKeys": ["base", "name", "source"],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Delete a skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "skill_load",
     "pack": "skills",
-    "schemaKeys": [
-      "arguments",
-      "name"
-    ],
+    "schemaKeys": ["arguments", "name"],
     "destructive": false,
     "annotations": {
       "title": "Load a skill",
@@ -1630,11 +1296,7 @@
   {
     "name": "skill_propose",
     "pack": "context",
-    "schemaKeys": [
-      "files",
-      "skill_md",
-      "source"
-    ],
+    "schemaKeys": ["files", "skill_md", "source"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1647,10 +1309,7 @@
   {
     "name": "skill_read_file",
     "pack": "skills",
-    "schemaKeys": [
-      "name",
-      "path"
-    ],
+    "schemaKeys": ["name", "path"],
     "destructive": false,
     "annotations": {
       "title": "Read a skill file",
@@ -1660,11 +1319,35 @@
     }
   },
   {
+    "name": "skill_restore",
+    "pack": "context",
+    "schemaKeys": ["base", "name", "source", "version"],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Restore a skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "skill_save",
+    "pack": "context",
+    "schemaKeys": ["base", "files", "skill_md", "source"],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Save a skill",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "skill_template_install",
     "pack": "context",
-    "schemaKeys": [
-      "name"
-    ],
+    "schemaKeys": ["name"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1701,10 +1384,7 @@
   {
     "name": "skills_list",
     "pack": "skills",
-    "schemaKeys": [
-      "query",
-      "tag"
-    ],
+    "schemaKeys": ["query", "tag"],
     "destructive": false,
     "annotations": {
       "title": "List skills",
@@ -1716,10 +1396,7 @@
   {
     "name": "slack_channels",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "limit"
-    ],
+    "schemaKeys": ["account", "limit"],
     "destructive": false,
     "annotations": {
       "title": "Slack channels",
@@ -1731,10 +1408,7 @@
   {
     "name": "slack_profile",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "user"
-    ],
+    "schemaKeys": ["account", "user"],
     "destructive": false,
     "annotations": {
       "title": "Slack profile",
@@ -1746,13 +1420,7 @@
   {
     "name": "slack_read",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "channel",
-      "latest",
-      "limit",
-      "oldest"
-    ],
+    "schemaKeys": ["account", "channel", "latest", "limit", "oldest"],
     "destructive": false,
     "annotations": {
       "title": "Slack read",
@@ -1764,11 +1432,7 @@
   {
     "name": "slack_search",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "count",
-      "query"
-    ],
+    "schemaKeys": ["account", "count", "query"],
     "destructive": false,
     "annotations": {
       "title": "Slack search",
@@ -1780,13 +1444,7 @@
   {
     "name": "slack_send",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "channel",
-      "preview_id",
-      "text",
-      "thread_ts"
-    ],
+    "schemaKeys": ["account", "channel", "preview_id", "text", "thread_ts"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1800,12 +1458,7 @@
   {
     "name": "slack_send_dm",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "preview_id",
-      "text",
-      "to"
-    ],
+    "schemaKeys": ["account", "preview_id", "text", "to"],
     "destructive": true,
     "effect": "outbound",
     "approval": "own",
@@ -1819,12 +1472,7 @@
   {
     "name": "slack_thread",
     "pack": "slack",
-    "schemaKeys": [
-      "account",
-      "channel",
-      "limit",
-      "thread_ts"
-    ],
+    "schemaKeys": ["account", "channel", "limit", "thread_ts"],
     "destructive": false,
     "annotations": {
       "title": "Slack thread",
@@ -1836,12 +1484,7 @@
   {
     "name": "vault_append",
     "pack": "vault",
-    "schemaKeys": [
-      "content",
-      "create_if_missing",
-      "path",
-      "separator"
-    ],
+    "schemaKeys": ["content", "create_if_missing", "path", "separator"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1854,9 +1497,7 @@
   {
     "name": "vault_backlinks",
     "pack": "vault",
-    "schemaKeys": [
-      "path"
-    ],
+    "schemaKeys": ["path"],
     "destructive": false,
     "annotations": {
       "title": "Find backlinks",
@@ -1868,9 +1509,7 @@
   {
     "name": "vault_batch_read",
     "pack": "vault",
-    "schemaKeys": [
-      "paths"
-    ],
+    "schemaKeys": ["paths"],
     "destructive": false,
     "annotations": {
       "title": "Read several notes",
@@ -1882,10 +1521,7 @@
   {
     "name": "vault_batch_write",
     "pack": "vault",
-    "schemaKeys": [
-      "message",
-      "ops"
-    ],
+    "schemaKeys": ["message", "ops"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1898,12 +1534,7 @@
   {
     "name": "vault_delete",
     "pack": "vault",
-    "schemaKeys": [
-      "message",
-      "overwrite",
-      "path",
-      "sha"
-    ],
+    "schemaKeys": ["message", "overwrite", "path", "sha"],
     "destructive": true,
     "effect": "open",
     "annotations": {
@@ -1916,10 +1547,7 @@
   {
     "name": "vault_due",
     "pack": "vault",
-    "schemaKeys": [
-      "before",
-      "folder"
-    ],
+    "schemaKeys": ["before", "folder"],
     "destructive": false,
     "annotations": {
       "title": "Notes due to resurface",
@@ -1931,9 +1559,7 @@
   {
     "name": "vault_list",
     "pack": "vault",
-    "schemaKeys": [
-      "folder"
-    ],
+    "schemaKeys": ["folder"],
     "destructive": false,
     "annotations": {
       "title": "List notes",
@@ -1945,12 +1571,7 @@
   {
     "name": "vault_move",
     "pack": "vault",
-    "schemaKeys": [
-      "from",
-      "message",
-      "overwrite",
-      "to"
-    ],
+    "schemaKeys": ["from", "message", "overwrite", "to"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -1963,10 +1584,7 @@
   {
     "name": "vault_read",
     "pack": "vault",
-    "schemaKeys": [
-      "path",
-      "previous"
-    ],
+    "schemaKeys": ["path", "previous"],
     "destructive": false,
     "annotations": {
       "title": "Read a note",
@@ -1978,11 +1596,7 @@
   {
     "name": "vault_recent",
     "pack": "vault",
-    "schemaKeys": [
-      "folder",
-      "n",
-      "since"
-    ],
+    "schemaKeys": ["folder", "n", "since"],
     "destructive": false,
     "annotations": {
       "title": "Recent notes",
@@ -1994,12 +1608,7 @@
   {
     "name": "vault_search",
     "pack": "vault",
-    "schemaKeys": [
-      "folder",
-      "limit",
-      "page",
-      "query"
-    ],
+    "schemaKeys": ["folder", "limit", "page", "query"],
     "destructive": false,
     "annotations": {
       "title": "Search notes",
@@ -2011,9 +1620,7 @@
   {
     "name": "vault_stats",
     "pack": "vault",
-    "schemaKeys": [
-      "folder"
-    ],
+    "schemaKeys": ["folder"],
     "destructive": false,
     "annotations": {
       "title": "Vault statistics",
@@ -2025,14 +1632,7 @@
   {
     "name": "vault_write",
     "pack": "vault",
-    "schemaKeys": [
-      "content",
-      "frontmatter",
-      "message",
-      "overwrite",
-      "path",
-      "sha"
-    ],
+    "schemaKeys": ["content", "frontmatter", "message", "overwrite", "path", "sha"],
     "destructive": true,
     "effect": "memory",
     "annotations": {
@@ -2045,12 +1645,7 @@
   {
     "name": "web_act",
     "pack": "browser",
-    "schemaKeys": [
-      "actions",
-      "context_name",
-      "nav_timeout_ms",
-      "url"
-    ],
+    "schemaKeys": ["actions", "context_name", "nav_timeout_ms", "url"],
     "destructive": true,
     "effect": "open",
     "egress": true,
@@ -2064,13 +1659,7 @@
   {
     "name": "web_agent",
     "pack": "browser",
-    "schemaKeys": [
-      "context_name",
-      "instruction",
-      "max_steps",
-      "nav_timeout_ms",
-      "url"
-    ],
+    "schemaKeys": ["context_name", "instruction", "max_steps", "nav_timeout_ms", "url"],
     "destructive": true,
     "effect": "open",
     "egress": true,
@@ -2084,12 +1673,7 @@
   {
     "name": "web_browse",
     "pack": "browser",
-    "schemaKeys": [
-      "context_name",
-      "nav_timeout_ms",
-      "scroll_count",
-      "url"
-    ],
+    "schemaKeys": ["context_name", "nav_timeout_ms", "scroll_count", "url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -2122,13 +1706,7 @@
   {
     "name": "web_observe",
     "pack": "browser",
-    "schemaKeys": [
-      "context_name",
-      "instruction",
-      "nav_timeout_ms",
-      "scroll_count",
-      "url"
-    ],
+    "schemaKeys": ["context_name", "instruction", "nav_timeout_ms", "scroll_count", "url"],
     "destructive": false,
     "egress": true,
     "annotations": {
@@ -2141,10 +1719,7 @@
   {
     "name": "webhook_history",
     "pack": "webhook",
-    "schemaKeys": [
-      "limit",
-      "name"
-    ],
+    "schemaKeys": ["limit", "name"],
     "destructive": false,
     "annotations": {
       "title": "Webhook history",
@@ -2156,9 +1731,7 @@
   {
     "name": "webhook_last",
     "pack": "webhook",
-    "schemaKeys": [
-      "name"
-    ],
+    "schemaKeys": ["name"],
     "destructive": false,
     "annotations": {
       "title": "Webhook last",
@@ -2182,13 +1755,7 @@
   {
     "name": "whatsapp_find_chat",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "include_contacts",
-      "limit",
-      "query",
-      "scan_limit"
-    ],
+    "schemaKeys": ["account_id", "include_contacts", "limit", "query", "scan_limit"],
     "destructive": false,
     "annotations": {
       "title": "Whatsapp find chat",
@@ -2200,12 +1767,7 @@
   {
     "name": "whatsapp_list_inbox",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "limit",
-      "since_days",
-      "unread_only"
-    ],
+    "schemaKeys": ["account_id", "limit", "since_days", "unread_only"],
     "destructive": false,
     "annotations": {
       "title": "Whatsapp list inbox",
@@ -2217,11 +1779,7 @@
   {
     "name": "whatsapp_read_messages",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "chat_id",
-      "limit"
-    ],
+    "schemaKeys": ["account_id", "chat_id", "limit"],
     "destructive": false,
     "annotations": {
       "title": "Whatsapp read messages",
@@ -2233,13 +1791,7 @@
   {
     "name": "whatsapp_search_messages",
     "pack": "unipile",
-    "schemaKeys": [
-      "account_id",
-      "chat_id",
-      "limit",
-      "query",
-      "since_days"
-    ],
+    "schemaKeys": ["account_id", "chat_id", "limit", "query", "since_days"],
     "destructive": false,
     "annotations": {
       "title": "Whatsapp search messages",

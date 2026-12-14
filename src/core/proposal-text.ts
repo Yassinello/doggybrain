@@ -204,7 +204,7 @@ export interface ProposalTitleInput {
   target:
     | { kind: "profile"; profile: string }
     | { kind: "fact"; subject: string; replaces: string | null }
-    | { kind: "skill"; name: string; skillId: string | null };
+    | { kind: "skill"; name: string; skillId: string | null; delete?: true };
   payload?: object | undefined;
 }
 
@@ -226,6 +226,7 @@ export function proposalTitle(p: ProposalTitleInput): string {
       return `${replace ? "Rewrite" : "Add to"} ${what}`;
     }
     case "skill":
+      if (p.target.delete) return `Delete skill "${p.target.name}"`;
       return p.target.skillId
         ? `New version of skill "${p.target.name}"`
         : `New skill "${p.target.name}"`;

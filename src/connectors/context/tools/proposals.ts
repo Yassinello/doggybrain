@@ -349,12 +349,6 @@ export async function handleSkillPropose(args: {
 
 // ── brain_proposals (PRP-05) ────────────────────────────────────────────
 
-const STATUSES = ["pending", "accepted", "accepted_edited", "rejected"] as const;
-
-export const brainProposalsSchema = {
-  status: z.enum(STATUSES).optional().describe("Only proposals in this state. Default: all."),
-};
-
 function summarize(e: ProposalEntry, withAuthor: boolean) {
   const p = e.proposal;
   return {

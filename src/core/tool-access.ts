@@ -190,11 +190,17 @@ export function assistClassOf(tool: AccessGatedTool): {
 /**
  * PRP-02 / PRP-03 (lot B): memory tools that, for an `assist` device, only
  * create a proposal in the brain proposal queue — never a direct write.
+ * MCP-02 / MCP-03: the B1 skill tools too (for any other client they ask
+ * the owner's confirmation themselves, so they also have their own
+ * approval step).
  */
 export const PROPOSAL_BACKED_TOOLS: ReadonlySet<string> = new Set([
   "my_context_update",
   "skill_propose",
   "memory_remember",
+  "skill_save",
+  "skill_delete",
+  "skill_restore",
 ]);
 
 function decideForAssist(tool: AccessGatedTool, ctx: ToolGateContext): ToolAccessDecision {

@@ -12,7 +12,10 @@
  * - `fact` (lot C, MEM-02): adds an observation line to `<memory>/<slug>.md`
  *   (creating the note), or replaces the line it names, through the vault
  *   backend with the version read just before. Additions can be accepted in
- *   a batch; a replacement cannot.
+ *   a batch; a replacement cannot. Since MCP-05, profiles and skills can be
+ *   accepted in a batch too (each one is shown in full where it is
+ *   confirmed); a skill proposal may also delete the skill (`target.delete`:
+ *   to the trash, 30 days).
  *
  * Profiles and skills live in the tenant namespace the proposal was made
  * in (`target.tenant`); the proposal itself lives in the root namespace.
@@ -111,7 +114,8 @@ async function applyProfile(p: ProfileProposal, edited: string | null): Promise<
 }
 
 const profileHandler: ProposalHandler = {
-  batchable: false,
+  // MCP-05: a profile may be accepted in a batch (the Inbox shows it in full).
+  batchable: true,
   current: (p) => currentProfile(p as ProfileProposal),
   apply: (p, edited) => applyProfile(p as ProfileProposal, edited),
   editableText: (p) => (p as ProfileProposal).payload.text,
@@ -233,11 +237,18 @@ async function applySkill(p: SkillProposal, edited: string | null): Promise<stri
   const by = `${p.author.label} (proposal)`;
   return inTenant(p.target.tenant, async () => {
     let id = p.target.skillId;
+    if (p.target.delete) {
+      // MCP-03: to the trash, restorable for 30 days.
+      if (!id || !(await store.trashSkill(id, { by, source: p.source, confirmedVia: "inbox" }))) {
+        throw new Error("The skill was deleted already (version conflict).");
+      }
+      return `Skill "${pl.name}" moved to the trash (restorable for 30 days with skill_restore).`;
+    }
     if (id) {
       const updated = await store.updateSkillVersioned(
         id,
         { description: pl.description, content: body, tags: pl.tags, arguments: pl.arguments },
-        { by }
+        { by, source: p.source, confirmedVia: "inbox" }
       );
       if (!updated) throw new Error("The skill was deleted (version conflict).");
     } else {
@@ -251,7 +262,7 @@ async function applySkill(p: SkillProposal, edited: string | null): Promise<stri
           arguments: pl.arguments,
           source: { type: "inline" },
         },
-        { by }
+        { by, source: p.source, confirmedVia: "inbox" }
       );
       id = created.id;
     }
@@ -267,11 +278,15 @@ async function applySkill(p: SkillProposal, edited: string | null): Promise<stri
 }
 
 const skillHandler: ProposalHandler = {
-  batchable: false,
+  // MCP-05: a skill may be accepted in a batch (the Inbox shows it in
+  // full), except the update of a remote skill.
+  batchable: true,
+  batchableProposal: (p) => p.type === "skill" && p.target.remoteUrl === undefined,
   current: (p) => currentSkill(p as SkillProposal),
   apply: (p, edited) => applySkill(p as SkillProposal, edited),
   editableText: (p) => (p as SkillProposal).payload.body,
-  validateEdit: (_p, edited) => {
+  validateEdit: (p, edited) => {
+    if ((p as SkillProposal).target.delete) return "A deletion cannot be edited.";
     if (!edited.trim()) return "The skill instructions cannot be empty.";
     if (new TextEncoder().encode(edited).length > 100 * 1024) {
       return "The edited instructions are too large (max 100 KB).";

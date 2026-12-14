@@ -55,7 +55,7 @@ export const AUDIT_MAX_TOTAL = 5000;
 const AUDIT_PRUNE_EVERY = 100;
 
 /** What happened. */
-export type AuditKind = "tool_call" | "approval" | "proposal" | "egress";
+export type AuditKind = "tool_call" | "approval" | "proposal" | "egress" | "confirmation";
 
 /** An effect, or `read` for a tool without one. */
 export type AuditEffect = "read" | "memory" | "outbound" | "external" | "open";
@@ -77,6 +77,11 @@ export interface AuditEvent {
    * `vault_batch_write` that ran; `reason` says which). approval: `created`,
    * `approved`, `rejected`, `consumed`, `expired`, `refused`. proposal:
    * `created`, `decided`, `refused`, `conflict`. egress: `reached`.
+   * confirmation (MCP-01, docs/specs/mcp-first-cdc.md §3): `created`,
+   * `confirmed`, `declined`, `expired` for a request; `applied`,
+   * `conflict`, `failed` for one of its items (`reason` names the event:
+   * `skill_saved`, `skill_deleted`, `skill_restored`, `proposal_decided`,
+   * `template_installed`). Never the content of a skill.
    */
   outcome: string;
   /** Content-free target: vault path, hostname, preview / proposal id. */
@@ -89,7 +94,10 @@ export interface AuditEvent {
   durationMs?: number;
   /** The call failed or was refused. */
   error?: boolean;
-  /** approval: where the owner decided, when not in the Inbox ("in client"). */
+  /**
+   * approval: where the owner decided, when not in the Inbox ("in client").
+   * confirmation: how it was confirmed (`client`, `link`, `setting`, `template`).
+   */
   channel?: string;
 }
 

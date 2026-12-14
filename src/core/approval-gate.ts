@@ -47,9 +47,9 @@ import {
   IN_CLIENT_INPUT_KEY,
   IN_CLIENT_WINDOW_SECONDS,
   NEVER_IN_CLIENT_TOOLS,
-  approvalChannelOf,
   askInClient,
   canAskInClient,
+  confirmsInClient,
   inClientMessage,
   inClientRetry,
   signInClientState,
@@ -636,7 +636,7 @@ export async function resolveInClientRetry(
   }
   // Decided elsewhere meanwhile (Inbox), or already executed: the usual rules.
   if (rec.status !== "pending") return executeApproved(tool, rec.id, given, run, notSent);
-  if (approvalChannelOf(meta) !== "client" || NEVER_IN_CLIENT_TOOLS.has(tool)) {
+  if (!confirmsInClient(meta) || NEVER_IN_CLIENT_TOOLS.has(tool)) {
     return inClientFallback(tool, rec, "this client's profile is approved in the Inbox.", notSent);
   }
   if (Date.now() - state.issuedAt > IN_CLIENT_WINDOW_SECONDS * 1000) {
