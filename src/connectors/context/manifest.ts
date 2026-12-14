@@ -17,7 +17,9 @@ import {
 import { handleSkillPropose, skillProposeSchema } from "./tools/proposals";
 import {
   brainProposalsActionSchema,
+  brainProposalsDecideSchema,
   handleBrainProposalsAction,
+  handleBrainProposalsDecide,
   handleSkillDelete,
   handleSkillRestore,
   handleSkillSave,
@@ -162,11 +164,25 @@ export const contextConnector: ConnectorManifest = {
       description:
         "List the profile, skill and fact proposals this client made (a client with full access sees all of them) and their state: " +
         "pending, accepted, accepted_edited or rejected, with the outcome. Optional status filter. " +
-        "action=decide accepts or refuses proposals of other clients once the user confirms (in this conversation or through a link); " +
-        "action=status gives the outcome of a confirmation_id.",
+        "action=status gives the outcome of a confirmation_id (cfm_…).",
       schema: brainProposalsActionSchema,
       handler: async (args) => handleBrainProposalsAction(args),
       destructive: false,
+      openWorld: false,
+    }),
+    // Security review of lot M1 (finding 1): deciding is a write, gated as one.
+    defineTool({
+      name: "brain_proposals_decide",
+      title: "Decide brain proposals",
+      description:
+        "Accept or refuse pending proposals made by other clients, when the user asks. Nothing is decided until the user confirms, " +
+        "in this conversation or through the link the call returns. Each proposal follows this client's own rules for the tool that would write it " +
+        "(skill_save, memory_remember, my_context_update). Check the outcome with brain_proposals action=status.",
+      schema: brainProposalsDecideSchema,
+      handler: async (args) => handleBrainProposalsDecide(args),
+      destructive: true,
+      memoryWrite: true,
+      effect: "memory",
       openWorld: false,
     }),
     // Kebab House phase 1 (ONB-02..05) — guided setup from the AI client.

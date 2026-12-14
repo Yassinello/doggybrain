@@ -220,7 +220,7 @@ describe("MCP-01 — POST /api/approvals/cfm_<id> (confirmation link)", () => {
     const { createConfirmation, buildConfirmationUrl } = await import("@/core/confirmations");
     currentTenantId = tenant;
     const c = await createConfirmation({
-      tool: "brain_proposals",
+      tool: "brain_proposals_decide",
       args: {},
       items: [
         {

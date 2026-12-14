@@ -27,11 +27,16 @@
  * stored record is re-hashed and compared with its digest, and with the
  * digest the confirming surface sent (link) or signed into the request
  * state (client). A request lives 24 hours, then expires without effect;
- * at most 20 items per request and 10 open requests per client.
+ * at most 20 items per request, 10 open requests and 50 requests a day
+ * per client.
  *
- * Storage: tenant-scoped (`getContextKVStore`), `confirm:<32 hex>`; a lock
- * `confirm:<32 hex>:lock` makes the decision single. A decided or expired
- * request keeps 30 days of metadata (titles, results), never the content.
+ * Storage: tenant-scoped (`getContextKVStore`). `confirm:<32 hex>` holds
+ * the metadata (titles, status, results: never skill content, kept 30
+ * days); `confirm:<32 hex>:content` holds what the owner reads and what is
+ * applied, with a TTL equal to the time left before expiry, and is deleted
+ * at the decision: content never outlives the 24 hours, read or not. A lock
+ * `confirm:<32 hex>:lock` makes the decision single; `confirm:dev:<hash>`
+ * lists one client's requests of the last 24 hours (the caps).
  *
  * Activity (XMF-06): every request (created, confirmed, declined, expired)
  * and every applied item is an audit event of kind `confirmation`, with
@@ -57,7 +62,6 @@ import {
   verifyInClientState,
   type InClientFormSchema,
 } from "./in-client-approval";
-import { kvScanAll } from "./kv-store";
 import { getContextKVStore, getCurrentTenantId } from "./request-context";
 import { getSigningSecret } from "./signing-secret";
 import { getCallerMeta, type CallerMeta } from "./token-scope";
@@ -69,7 +73,9 @@ export const CONFIRMATION_TTL_SECONDS = 24 * 60 * 60;
 export const CONFIRMATION_RETENTION_SECONDS = 30 * 24 * 60 * 60;
 export const MAX_CONFIRMATION_ITEMS = 20;
 export const MAX_OPEN_CONFIRMATIONS_PER_CLIENT = 10;
-/** Above this many characters shown, the conversation gets a summary and the link. */
+/** Requests one client may create in 24 hours, decided ones included. */
+export const MAX_CONFIRMATIONS_PER_CLIENT_PER_DAY = 50;
+/** Above this many characters of the rendered question (titles, texts, client, source), the conversation gets the link. */
 export const IN_CLIENT_MAX_CHARS = 6000;
 const LOCK_TTL_SECONDS = 60;
 
@@ -115,6 +121,11 @@ export interface ItemResult {
   title: string;
   outcome: "applied" | "skipped" | "conflict" | "failed";
   message: string;
+  /**
+   * On a skill conflict: the skill's current SKILL.md, for the live answer
+   * only, when the asking client may see the skill. Never stored.
+   */
+  current?: string;
 }
 
 export interface ConfirmationAuthor {
@@ -172,7 +183,11 @@ export function isConfirmationId(id: unknown): id is string {
 }
 
 const recordKey = (hex: string) => `${KEY_PREFIX}${hex}`;
+const contentKey = (hex: string) => `${KEY_PREFIX}${hex}:content`;
 const lockKey = (hex: string) => `${KEY_PREFIX}${hex}:lock`;
+/** One client's requests of the last 24 hours (the caps, without a scan). */
+const deviceIndexKey = (deviceId: string) => `${KEY_PREFIX}dev:${sha256(deviceId).slice(0, 32)}`;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function parse(raw: string | null): ConfirmationRequest | null {
   if (!raw) return null;
@@ -246,17 +261,44 @@ function stripped(rec: ConfirmationRequest): ConfirmationRequest {
       }
     }),
     shown: rec.shown.map((s) => ({ title: s.title, text: "" })),
+    ...(rec.results
+      ? {
+          results: rec.results.map(({ index, title, outcome, message }) => ({
+            index,
+            title,
+            outcome,
+            message,
+          })),
+        }
+      : {}),
   };
 }
 
+/** Seconds left before a pending request expires (at least one minute). */
+function secondsLeft(rec: Pick<ConfirmationRequest, "expiresAt">): number {
+  return Math.max(60, Math.ceil((Date.parse(rec.expiresAt) - Date.now()) / 1000));
+}
+
+/**
+ * Store a request. Pending: the content under its own key, gone at the
+ * expiry; the metadata kept until 30 days after it. Decided or expired:
+ * the metadata only, and the content key is deleted.
+ */
 async function writeRecord(rec: ConfirmationRequest): Promise<void> {
+  const kv = getContextKVStore();
   const hex = rec.id.slice(4);
-  const ttl =
-    rec.status === "pending"
-      ? Math.max(60, Math.ceil((Date.parse(rec.expiresAt) - Date.now()) / 1000)) +
-        CONFIRMATION_RETENTION_SECONDS
-      : CONFIRMATION_RETENTION_SECONDS;
-  await getContextKVStore().set(recordKey(hex), JSON.stringify(rec), ttl);
+  if (rec.status === "pending") {
+    const left = secondsLeft(rec);
+    await kv.set(contentKey(hex), JSON.stringify({ items: rec.items, shown: rec.shown }), left);
+    await kv.set(
+      recordKey(hex),
+      JSON.stringify(stripped(rec)),
+      left + CONFIRMATION_RETENTION_SECONDS
+    );
+    return;
+  }
+  await kv.set(recordKey(hex), JSON.stringify(stripped(rec)), CONFIRMATION_RETENTION_SECONDS);
+  await kv.delete(contentKey(hex));
 }
 
 async function expire(rec: ConfirmationRequest): Promise<ConfirmationRequest> {
@@ -270,30 +312,63 @@ async function expire(rec: ConfirmationRequest): Promise<ConfirmationRequest> {
   return next;
 }
 
-/** A request of the current tenant, expired lazily (the Activity notes it). */
-export async function getConfirmation(id: string): Promise<ConfirmationRequest | null> {
-  const hex = hexOf(id);
-  if (!hex) return null;
+/** The stored metadata of a request of the current tenant (no content, no expiry). */
+async function readMeta(hex: string): Promise<ConfirmationRequest | null> {
   const rec = parse(await getContextKVStore().get(recordKey(hex)));
-  if (!rec) return null;
-  if (rec.tenant !== getCurrentTenantId()) return null;
-  if (rec.status === "pending" && Date.parse(rec.expiresAt) <= Date.now()) return expire(rec);
+  if (!rec || rec.tenant !== getCurrentTenantId()) return null;
   return rec;
 }
 
-/** Every request of the current tenant (expired lazily). */
-export async function listConfirmations(): Promise<ConfirmationRequest[]> {
-  const kv = getContextKVStore();
-  const keys = (await kvScanAll(kv, `${KEY_PREFIX}*`)).filter((k) =>
-    HEX_RE.test(k.slice(k.lastIndexOf(KEY_PREFIX) + KEY_PREFIX.length))
-  );
-  const out: ConfirmationRequest[] = [];
-  for (const k of keys) {
-    const hex = k.slice(k.lastIndexOf(KEY_PREFIX) + KEY_PREFIX.length);
-    const rec = await getConfirmation(hex);
-    if (rec) out.push(rec);
+function parseContent(raw: string | null): Pick<ConfirmationRequest, "items" | "shown"> | null {
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw) as Pick<ConfirmationRequest, "items" | "shown">;
+    if (!c || !Array.isArray(c.items) || !Array.isArray(c.shown)) return null;
+    return { items: c.items, shown: c.shown };
+  } catch {
+    return null;
   }
-  return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/**
+ * A request of the current tenant, expired lazily (the Activity notes it).
+ * A pending request comes with its content; one whose content is gone
+ * (past its 24 hours) is expired.
+ */
+export async function getConfirmation(id: string): Promise<ConfirmationRequest | null> {
+  const hex = hexOf(id);
+  if (!hex) return null;
+  const rec = await readMeta(hex);
+  if (!rec) return null;
+  if (rec.status !== "pending") return rec;
+  if (Date.parse(rec.expiresAt) <= Date.now()) return expire(rec);
+  const content = parseContent(await getContextKVStore().get(contentKey(hex)));
+  if (!content) return expire(rec);
+  return { ...rec, items: content.items, shown: content.shown };
+}
+
+interface DeviceIndexEntry {
+  hex: string;
+  createdAt: string;
+}
+
+async function readDeviceIndex(deviceId: string, now: number): Promise<DeviceIndexEntry[]> {
+  const raw = await getContextKVStore().get(deviceIndexKey(deviceId));
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw) as unknown;
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (e): e is DeviceIndexEntry =>
+        !!e &&
+        typeof (e as DeviceIndexEntry).hex === "string" &&
+        HEX_RE.test((e as DeviceIndexEntry).hex) &&
+        typeof (e as DeviceIndexEntry).createdAt === "string" &&
+        now - Date.parse((e as DeviceIndexEntry).createdAt) < DAY_MS
+    );
+  } catch {
+    return [];
+  }
 }
 
 // ── link (path 2) ────────────────────────────────────────────────────
@@ -337,7 +412,11 @@ export async function buildConfirmationUrl(
 
 export type CreateResult =
   | { ok: true; request: ConfirmationRequest }
-  | { ok: false; code: "too_many_items" | "too_many_open" | "empty"; message: string };
+  | {
+      ok: false;
+      code: "too_many_items" | "too_many_open" | "too_many_today" | "empty";
+      message: string;
+    };
 
 export async function createConfirmation(input: {
   tool: string;
@@ -360,10 +439,22 @@ export async function createConfirmation(input: {
     };
   }
   const author = confirmationAuthor();
-  const open = (await listConfirmations()).filter(
-    (r) => r.status === "pending" && r.author.deviceId === author.deviceId
-  );
-  if (open.length >= MAX_OPEN_CONFIRMATIONS_PER_CLIENT) {
+  // The caps read this client's index (its requests of the last 24 hours,
+  // the only ones that can still be pending), never the whole tenant.
+  const index = await readDeviceIndex(author.deviceId, now.getTime());
+  if (index.length >= MAX_CONFIRMATIONS_PER_CLIENT_PER_DAY) {
+    return {
+      ok: false,
+      code: "too_many_today",
+      message: `This client already asked for ${MAX_CONFIRMATIONS_PER_CLIENT_PER_DAY} confirmations in the last 24 hours. Wait, or ask the owner to make the change in their Doggybrain dashboard.`,
+    };
+  }
+  let open = 0;
+  for (const e of index) {
+    const r = await readMeta(e.hex);
+    if (r && r.status === "pending" && Date.parse(r.expiresAt) > now.getTime()) open++;
+  }
+  if (open >= MAX_OPEN_CONFIRMATIONS_PER_CLIENT) {
     return {
       ok: false,
       code: "too_many_open",
@@ -388,6 +479,11 @@ export async function createConfirmation(input: {
     status: "pending",
   };
   await writeRecord(rec);
+  await getContextKVStore().set(
+    deviceIndexKey(author.deviceId),
+    JSON.stringify([...index, { hex, createdAt: rec.createdAt }]),
+    CONFIRMATION_TTL_SECONDS + 60
+  );
   audit(rec, "created", { reason: `${rec.items.length} item${rec.items.length === 1 ? "" : "s"}` });
   return { ok: true, request: rec };
 }
@@ -420,7 +516,13 @@ async function applyItem(
       target: itemTarget(item),
       ...(r.outcome === "applied" ? {} : { error: true }),
     });
-    return { index, title, outcome: r.outcome, message: r.message };
+    return {
+      index,
+      title,
+      outcome: r.outcome,
+      message: r.message,
+      ...(r.current !== undefined ? { current: r.current } : {}),
+    };
   } catch (err) {
     const message = toMsg(err);
     audit(rec, "failed", { channel: via, target: itemTarget(item), error: true });
@@ -582,10 +684,6 @@ export async function applyWithoutConfirmation(input: {
 
 // ── what the agent and the human read ────────────────────────────────
 
-function shownChars(shown: readonly ShownItem[]): number {
-  return shown.reduce((n, s) => n + s.title.length + s.text.length, 0);
-}
-
 /** The elicitation message: every item in full, quoted line by line. */
 export function confirmationMessage(rec: ConfirmationRequest): string {
   const n = rec.items.length;
@@ -635,6 +733,12 @@ function refusal(code: string, message: string): ToolResult {
   return result(message, { error: code, message }, true);
 }
 
+/** One item's lines: its message, then (live only) the skill's current content. */
+function resultLines(r: ItemResult): string[] {
+  const line = `${r.index + 1}. ${r.title}: ${r.message}`;
+  return r.current === undefined ? [line] : [line, "Its current content:", r.current];
+}
+
 /** The text of a decided request: one line per item, each ending with its undo. */
 export function resultsText(rec: ConfirmationRequest): string {
   if (rec.status === "expired") return `Confirmation ${rec.id} expired: nothing was applied.`;
@@ -644,7 +748,7 @@ export function resultsText(rec: ConfirmationRequest): string {
     return `The owner declined confirmation ${rec.id} ${via}. Nothing was written. Do not try again unless the owner asks you to.`;
   }
   const lines = [`The owner confirmed ${rec.id} ${via}.`];
-  for (const r of rec.results ?? []) lines.push(`${r.index + 1}. ${r.title}: ${r.message}`);
+  for (const r of rec.results ?? []) lines.push(...resultLines(r));
   return lines.join("\n");
 }
 
@@ -660,6 +764,7 @@ function decidedResult(rec: ConfirmationRequest): ToolResult {
             title: r.title,
             outcome: r.outcome,
             message: r.message,
+            ...(r.current !== undefined ? { current_skill_md: r.current } : {}),
           })),
         }
       : {}),
@@ -718,7 +823,7 @@ export async function requestConfirmation(input: {
     ? "a client never decides its own proposals in the conversation"
     : !canAskInClient(input.tool, meta)
       ? null
-      : shownChars(rec.shown) > IN_CLIENT_MAX_CHARS
+      : confirmationMessage(rec).length > IN_CLIENT_MAX_CHARS
         ? `too long to show in full in the conversation (over ${IN_CLIENT_MAX_CHARS} characters)`
         : "";
   if (why !== "") return linkResult(rec, why);
@@ -819,7 +924,7 @@ export function directResult(results: readonly ItemResult[]): ToolResult {
   const failed = results.some((r) => r.outcome !== "applied");
   const lines = [
     'Saved without asking (this client\'s profile has "Save skills without asking" on).',
-    ...results.map((r) => `${r.index + 1}. ${r.title}: ${r.message}`),
+    ...results.flatMap(resultLines),
   ];
   return result(
     lines.join("\n"),
@@ -831,6 +936,7 @@ export function directResult(results: readonly ItemResult[]): ToolResult {
         title: r.title,
         outcome: r.outcome,
         message: r.message,
+        ...(r.current !== undefined ? { current_skill_md: r.current } : {}),
       })),
     },
     results.every((r) => r.outcome !== "applied")

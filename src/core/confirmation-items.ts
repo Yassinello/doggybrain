@@ -5,11 +5,15 @@
  *
  * The checks of the item are made again here, at apply time: the skill's
  * version must still be the one the agent read (`base`), else nothing is
- * written and the current content is returned (conflict).
+ * written (conflict). The conflict message names the skill and its current
+ * version only (it is stored with the request); the current SKILL.md goes
+ * in `current`, for the live answer, and only when the asking client may
+ * see the skill as it is now.
  */
 import type { ConfirmationAuthor, ConfirmationItem, ConfirmedVia } from "./confirmations";
 import { decideProposal, getProposalEntry } from "./brain-proposals";
 import { getCurrentTenantId } from "./request-context";
+import { getCurrentSkillScope, isSkillVisible } from "./token-scope";
 
 export interface ItemApplyContext {
   author: ConfirmationAuthor;
@@ -21,7 +25,10 @@ export interface ItemApplyOutcome {
   outcome: "applied" | "conflict" | "failed";
   /** Activity event name (`skill_saved`, `skill_deleted`…). */
   event: string;
+  /** Stored with the request: never skill content. */
   message: string;
+  /** Live answer only (never stored): the current SKILL.md on a conflict. */
+  current?: string;
 }
 
 const VIA_TEXT: Record<ItemApplyContext["via"], string> = {
@@ -72,10 +79,13 @@ async function skillConflict(
     };
   }
   const version = await store.getSkillCurrentVersion(id);
+  // Fresh visibility check: the skill as it is now, for the asking client.
+  const visible = isSkillVisible(skill.tags ?? [], getCurrentSkillScope());
   return {
     outcome: "conflict",
     event: "skill_conflict",
-    message: `Conflict: skill "${name}" is now at version ${version} (${expected}). Nothing was written. Its current content:\n${skillMdFor(skill)}`,
+    message: `Conflict: skill "${name}" (${id}) is now at version ${version} (${expected}). Nothing was written.${visible ? ` Read it again, then call again with base: ${version}.` : ""}`,
+    ...(visible ? { current: skillMdFor(skill) } : {}),
   };
 }
 
@@ -164,6 +174,16 @@ async function applySkillDelete(
   };
 }
 
+/** What a version restore leaves as it is: files always, tags and arguments on older versions. */
+export function restoreKept(entry: { tags?: unknown; arguments?: unknown } | null): string {
+  const kept = [
+    "bundled files (not versioned)",
+    ...(entry?.tags === undefined ? ["tags"] : []),
+    ...(entry?.arguments === undefined ? ["arguments"] : []),
+  ];
+  return `Not restored, kept as they are now: ${kept.join(", ")}.`;
+}
+
 async function applySkillRestore(
   item: Extract<ConfirmationItem, { kind: "skill_restore" }>,
   ctx: ItemApplyContext
@@ -203,6 +223,7 @@ async function applySkillRestore(
   if (now !== item.base) {
     return skillConflict(item.name, item.id, `the restore was based on version ${item.base}`);
   }
+  const entry = await store.getSkillVersion(item.id, item.version);
   const updated = await store.rollbackSkill(item.id, item.version, versionMeta(ctx));
   if (!updated) {
     return {
@@ -215,7 +236,7 @@ async function applySkillRestore(
   return {
     outcome: "applied",
     event: "skill_restored",
-    message: `Version ${item.version} restored as version ${version}. To undo: ${call("skill_restore", { name: item.name, version: now, base: version })}`,
+    message: `Version ${item.version} restored as version ${version}. ${restoreKept(entry)} To undo: ${call("skill_restore", { name: item.name, version: now, base: version })}`,
   };
 }
 
@@ -233,11 +254,15 @@ async function applyProposalDecide(
     base: item.base,
   });
   if (!r.ok) {
-    const current = r.current?.text ? `\nIts target now:\n${r.current.text}` : "";
+    // Never the target's content: it is stored with the request, and the
+    // deciding client may not be allowed to read it.
+    const conflict = r.error === "conflict" || r.error === "digest_mismatch";
     return {
-      outcome: r.error === "conflict" || r.error === "digest_mismatch" ? "conflict" : "failed",
+      outcome: conflict ? "conflict" : "failed",
       event: "proposal_decided",
-      message: `${r.message}${current}`,
+      message: conflict
+        ? `${r.message} The owner decides it in the Inbox of their Doggybrain dashboard.`
+        : r.message,
     };
   }
   if (r.status === "rejected") {

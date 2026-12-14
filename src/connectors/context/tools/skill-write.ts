@@ -23,6 +23,10 @@ import {
   type ShownItem,
 } from "@/core/confirmations";
 import { proposalTitle } from "@/core/proposal-text";
+import { restoreKept } from "@/core/confirmation-items";
+import { shouldPropose } from "@/core/tool-rules";
+import { decideToolAccess } from "@/core/tool-access";
+import { toolGateContext } from "@/core/tool-gate-context";
 import type { Skill } from "@/connectors/skills/store";
 import {
   callerAuthor,
@@ -35,16 +39,18 @@ import {
 
 /**
  * MCP-02..04 (docs/specs/mcp-first-cdc.md §4) — the B1 content tools:
- * `skill_save`, `skill_delete`, `skill_restore`, and the `decide` / `status`
- * actions of `brain_proposals`.
+ * `skill_save`, `skill_delete`, `skill_restore`, `brain_proposals_decide`,
+ * and the `status` action of `brain_proposals` (a read).
  *
  * None writes on its first call: each builds a confirmation request
  * (src/core/confirmations.ts) that the owner confirms in the conversation
  * (elicitation) or through one signed link. An Asks first client never
- * confirms anything: its calls become Inbox proposals (XMF-03). The one
- * exception is MCP-06: a profile with "Save skills without asking" applies
- * `skill_save` at once — still with a version, an Activity event and the
- * undo call.
+ * confirms anything, and neither does a client whose profile sets the tool
+ * to "Needs approval": their calls become Inbox proposals (XMF-03,
+ * `shouldPropose`). The one exception is MCP-06: a profile with "Save
+ * skills without asking" applies `skill_save` at once — still with a
+ * version, an Activity event and the undo call — unless a "Needs approval"
+ * rule applies, which always wins.
  */
 
 function refusal(code: string, message: string, extra: Record<string, unknown> = {}): ToolResult {
@@ -60,7 +66,8 @@ function proposalRefusal(err: unknown): ToolResult {
   throw err;
 }
 
-const isAssist = () => getCallerMeta()?.access === "assist";
+/** The Inbox path (XMF-03): Asks first, or a "Needs approval" rule on the tool. */
+const proposes = (tool: string) => shouldPropose(tool, getCallerMeta());
 
 const WHERE =
   "Nothing is saved until the owner accepts it in their Doggybrain dashboard, Inbox. Tell them to open it there; do not send them a link.";
@@ -145,8 +152,9 @@ export async function handleSkillSave(args: {
   base?: number | undefined;
   source: string;
 }): Promise<ToolResult> {
-  // XMF-03: Asks first proposes (the Inbox), never confirms.
-  if (isAssist()) {
+  // XMF-03: Asks first, or a "Needs approval" rule, proposes (the Inbox),
+  // never confirms — and wins over "Save skills directly" (MCP-06).
+  if (proposes("skill_save")) {
     return handleSkillPropose({
       skill_md: args.skill_md,
       ...(args.files !== undefined ? { files: args.files } : {}),
@@ -306,7 +314,7 @@ export async function handleSkillDelete(args: {
   const { getSkillCurrentVersion, getSkillFiles } = await store();
   const version = await getSkillCurrentVersion(skill.id);
   const md = await currentSkillMd(skill);
-  if (isAssist()) {
+  if (proposes("skill_delete")) {
     return proposeSkillChange({
       skill,
       name,
@@ -389,7 +397,7 @@ export async function handleSkillRestore(args: {
     const name = agentName(trashed.skill);
     const { skillMdFor } = await import("@/connectors/skills/lib/library");
     const md = skillMdFor(trashed.skill);
-    if (isAssist()) {
+    if (proposes("skill_restore")) {
       return proposeSkillChange({
         skill: null,
         name,
@@ -433,14 +441,24 @@ export async function handleSkillRestore(args: {
     );
   }
   const { skillMdFor } = await import("@/connectors/skills/lib/library");
+  // Finding 7: tags and arguments come back when the version stored them
+  // (versions saved since lot M1); bundled files are not versioned.
   const restored = {
     ...skill,
     name: entry.name,
     description: entry.description,
     content: entry.content,
+    ...(entry.tags !== undefined ? { tags: entry.tags } : {}),
+    ...(entry.arguments !== undefined ? { arguments: entry.arguments } : {}),
   };
+  if (!isSkillVisible(restored.tags ?? [], getCurrentSkillScope())) {
+    return refusal(
+      "not_visible",
+      `Version ${args.version} of skill "${name}" has tags this client cannot see: the owner restores it in their Doggybrain dashboard.`
+    );
+  }
   const md = skillMdFor(restored);
-  if (isAssist()) {
+  if (proposes("skill_restore")) {
     return proposeSkillChange({
       skill,
       name,
@@ -463,25 +481,49 @@ export async function handleSkillRestore(args: {
     shown: [
       {
         title: `Restore version ${args.version} of skill "${name}" (saved as version ${current + 1})`,
-        text: md,
+        text: `${md}\n${restoreKept(entry)}`,
       },
     ],
     source: args.source,
   });
 }
 
-// ── brain_proposals decide / status (MCP-04) ─────────────────────────
+// ── brain_proposals status / brain_proposals_decide (MCP-04) ─────────
 
 const STATUSES = ["pending", "accepted", "accepted_edited", "rejected"] as const;
 
+/** `brain_proposals`: a read — the list, or the outcome of a confirmation. */
 export const brainProposalsActionSchema = {
   action: z
-    .enum(["list", "decide", "status"])
+    .enum(["list", "status"])
     .optional()
     .describe(
-      "list (default): the proposals and their state. decide: accept or refuse proposals made by OTHER clients — the owner confirms in this conversation or through one link. status: the outcome of a confirmation_id."
+      "list (default): the proposals and their state. status: the outcome of a confirmation_id."
     ),
   status: z.enum(STATUSES).optional().describe("Only proposals in this state. Default: all."),
+  confirmation_id: z
+    .string()
+    .max(64)
+    .optional()
+    .describe("status only: the confirmation id (cfm_…) a confirmation returned."),
+};
+
+export async function handleBrainProposalsAction(args: {
+  action?: "list" | "status" | undefined;
+  status?: (typeof STATUSES)[number] | undefined;
+  confirmation_id?: string | undefined;
+}): Promise<ToolResult> {
+  if (args.action === "status") {
+    if (!args.confirmation_id) {
+      return refusal("invalid_arguments", "status needs confirmation_id (cfm_…).");
+    }
+    return confirmationStatus(args.confirmation_id);
+  }
+  return handleBrainProposals({ status: args.status });
+}
+
+/** `brain_proposals_decide`: a write, gated like one (security review, finding 1). */
+export const brainProposalsDecideSchema = {
   items: z
     .array(
       z.object({
@@ -491,16 +533,8 @@ export const brainProposalsActionSchema = {
     )
     .min(1)
     .max(MAX_CONFIRMATION_ITEMS)
-    .optional()
-    .describe(`decide only: 1 to ${MAX_CONFIRMATION_ITEMS} proposals and the decision for each.`),
-  confirmation_id: z
-    .string()
-    .max(64)
-    .optional()
-    .describe("status only: the confirmation id (cfm_…) a B1 tool returned."),
-  source: sourceField
-    .optional()
-    .describe("decide only: why (e.g. 'the owner asked to accept them in this conversation')."),
+    .describe(`1 to ${MAX_CONFIRMATION_ITEMS} proposals and the decision for each.`),
+  source: sourceField.describe("Why (e.g. 'the owner asked to accept them in this conversation')."),
 };
 
 function shownProposalText(
@@ -522,21 +556,108 @@ function shownProposalText(
   }
 }
 
-export async function handleBrainProposalsAction(args: {
-  action?: "list" | "decide" | "status" | undefined;
-  status?: (typeof STATUSES)[number] | undefined;
-  items?: { id: string; decision: "accept" | "reject" }[] | undefined;
-  confirmation_id?: string | undefined;
-  source?: string | undefined;
-}): Promise<ToolResult> {
-  if (args.action === "status") {
-    if (!args.confirmation_id) {
-      return refusal("invalid_arguments", "status needs confirmation_id (cfm_…).");
-    }
-    return confirmationStatus(args.confirmation_id);
-  }
-  if (args.action !== "decide") return handleBrainProposals({ status: args.status });
+/** The write tool whose rules a decision on each kind of proposal follows. */
+const WRITE_TOOL_OF: Record<"skill" | "fact" | "profile", { name: string; connectorId: string }> = {
+  skill: { name: "skill_save", connectorId: "context" },
+  fact: { name: "memory_remember", connectorId: "memory" },
+  profile: { name: "my_context_update", connectorId: "context" },
+};
 
+/**
+ * Why the deciding client may not decide this proposal itself, or null.
+ * It may only decide what it could write itself (the rules of its profile
+ * for the matching write tool: blocked, not listed, "Needs approval") and
+ * what it may read (its skill scope, its vault read folders, its profiles).
+ */
+async function decisionRefusal(
+  p: NonNullable<Awaited<ReturnType<typeof getProposalEntry>>>["proposal"]
+): Promise<{ code: string; message: string } | null> {
+  const meta = getCallerMeta();
+  const tool = WRITE_TOOL_OF[p.type];
+  if (meta) {
+    if (shouldPropose(tool.name, meta)) {
+      return {
+        code: "needs_approval",
+        message: `Proposal ${p.id} changes what ${tool.name} writes, and this client's profile sets that to Needs approval: the owner decides it in the Inbox of their Doggybrain dashboard.`,
+      };
+    }
+    const d = decideToolAccess(
+      { name: tool.name, destructive: true, memoryWrite: true, effect: "memory" },
+      toolGateContext(meta),
+      tool.connectorId
+    );
+    if (!d.allowed || d.approval) {
+      return {
+        code: "not_allowed",
+        message: `Proposal ${p.id} changes what ${tool.name} writes, and this client may not use ${tool.name} directly: the owner decides it in the Inbox of their Doggybrain dashboard.`,
+      };
+    }
+  }
+  const hidden = {
+    code: "not_found",
+    message: `Unknown proposal "${p.id}". Nothing was asked.`,
+  };
+  switch (p.type) {
+    case "skill": {
+      const scope = getCurrentSkillScope();
+      if (!isSkillVisible(p.payload.tags, scope)) return hidden;
+      if (p.target.skillId) {
+        const { getSkill } = await store();
+        const now = await getSkill(p.target.skillId);
+        if (now && !isSkillVisible(now.tags ?? [], scope)) return hidden;
+      }
+      return null;
+    }
+    case "fact":
+      return vaultPathRefusal(p.id, p.target.path, hidden);
+    case "profile": {
+      const { boundProfileNames } = await import("./my-context");
+      if (!boundProfileNames().includes(p.target.profile)) return hidden;
+      if (p.target.storage === "vault" && p.target.path) {
+        return vaultPathRefusal(p.id, p.target.path, hidden);
+      }
+      return null;
+    }
+  }
+}
+
+/**
+ * A proposal that writes a vault note: the note must be in the deciding
+ * client's read folders, and under none of its vault path rules (read-only,
+ * Needs approval, create-only, append-only): those leave it to the owner.
+ */
+async function vaultPathRefusal(
+  id: string,
+  path: string,
+  hidden: { code: string; message: string }
+): Promise<{ code: string; message: string } | null> {
+  const { callerCanReadPath } = await import("@/connectors/vault/lib/scoped");
+  if (!callerCanReadPath(path)) return hidden;
+  const meta = getCallerMeta();
+  if (!meta?.tokenId) return null;
+  const { callerRuleLevels } = await import("@/core/vault-rules-store");
+  const { vaultPathConstraints } = await import("@/core/vault-rules");
+  const { normalizeZonePath } = await import("@/core/vault-zones");
+  let constrained: boolean;
+  try {
+    const c = vaultPathConstraints(normalizeZonePath(path), await callerRuleLevels(meta));
+    constrained = Object.keys(c).length > 0;
+  } catch {
+    // silent-swallow-ok: a path that cannot be checked is left to the owner.
+    constrained = true;
+  }
+  return constrained
+    ? {
+        code: "vault_rule",
+        message: `Proposal ${id} writes a note under one of this client's vault rules: the owner decides it in the Inbox of their Doggybrain dashboard.`,
+      }
+    : null;
+}
+
+export async function handleBrainProposalsDecide(args: {
+  items: { id: string; decision: "accept" | "reject" }[];
+  source: string;
+}): Promise<ToolResult> {
   const meta = getCallerMeta();
   if (meta?.access === "assist") {
     return refusal(
@@ -547,9 +668,15 @@ export async function handleBrainProposalsAction(args: {
   if (meta?.access === "read") {
     return refusal("read_only", "This client is read-only: it cannot decide proposals.");
   }
-  const items = args.items ?? [];
-  if (items.length === 0)
-    return refusal("invalid_arguments", "decide needs items: [{id, decision}].");
+  // A "Needs approval" rule on this tool: the owner decides in the Inbox.
+  if (proposes("brain_proposals_decide")) {
+    return refusal(
+      "needs_approval",
+      "This client's profile sets deciding proposals to Needs approval: the owner decides them in the Inbox of their Doggybrain dashboard. Nothing was asked."
+    );
+  }
+  const items = args.items;
+  if (items.length === 0) return refusal("invalid_arguments", "items: [{id, decision}] is empty.");
   if (new Set(items.map((i) => i.id)).size !== items.length) {
     return refusal("invalid_arguments", "Each proposal may appear once.");
   }
@@ -564,13 +691,15 @@ export async function handleBrainProposalsAction(args: {
     if (!entry || entry.proposal.target.tenant !== tenant) {
       return refusal("not_found", `Unknown proposal "${it.id}". Nothing was asked.`);
     }
+    const p = entry.proposal;
+    const refused = await decisionRefusal(p);
+    if (refused) return refusal(refused.code, refused.message);
     if (entry.decision) {
       return refusal(
         "already_decided",
         `Proposal ${it.id} was already decided. Nothing was asked.`
       );
     }
-    const p = entry.proposal;
     if (
       it.decision === "accept" &&
       items.length > 1 &&
@@ -596,11 +725,11 @@ export async function handleBrainProposalsAction(args: {
     });
   }
   return requestConfirmation({
-    tool: "brain_proposals",
+    tool: "brain_proposals_decide",
     args,
     items: confirmItems,
     shown,
-    source: args.source ?? "decided from the conversation",
+    source: args.source,
     linkOnly,
   });
 }

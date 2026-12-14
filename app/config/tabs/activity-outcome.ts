@@ -265,6 +265,7 @@ const TOOL_PHRASES: Record<string, [string, string?]> = {
   skill_restore: ["restored a skill", "proposed to restore a skill"],
   skills_gallery: ["browsed the skills gallery"],
   brain_proposals: ["checked its proposals"],
+  brain_proposals_decide: ["decided proposals"],
   kebab_setup: ["ran the Doggybrain setup"],
   kebab_status: ["checked Doggybrain"],
   kebab_config: ["opened the Doggybrain settings"],
