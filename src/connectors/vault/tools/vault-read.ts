@@ -2,6 +2,7 @@ import { z } from "zod";
 import { loadVaultYaml } from "../lib/yaml-safe";
 import {
   callerAgentContentPath,
+  callerAuditsRefusal,
   callerCanReadPath,
   getCallerVaultBackend,
   VaultZoneError,
@@ -84,6 +85,9 @@ async function readPrevious(path: string) {
       `"${path}" is outside this client's vault folders. The owner sets them in Doggybrain → Profiles (Accounts & data).`
     );
   }
+  // Lot M3: an audit report's kept versions follow the report's own rule.
+  const audits = await callerAuditsRefusal(path, "read");
+  if (audits) throw new VaultZoneError(audits);
   const kept = await readPreviousVersions(path);
   const prev = kept[0];
   if (!prev) {

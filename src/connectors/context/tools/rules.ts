@@ -72,7 +72,7 @@ function seesAll(): boolean {
 }
 
 /** The profile of a caller without full access (its view of the rules), else null. */
-function viewer(): string | null {
+export function viewer(): string | null {
   return seesAll() ? null : callerProfileId(getCallerMeta());
 }
 
@@ -92,7 +92,7 @@ async function visibleRules(): Promise<{
 }
 
 /** Before asking anything: a damaged store is never written (finding 7). */
-async function writableRules(): Promise<{ all: PermanentRule[]; visible: PermanentRule[] }> {
+export async function writableRules(): Promise<{ all: PermanentRule[]; visible: PermanentRule[] }> {
   const r = await visibleRules();
   if (r.damaged) {
     throw new RuleError(
@@ -224,7 +224,7 @@ export const ruleAddSchema = {
   source: sourceField,
 };
 
-async function checkScopeProfiles(scope: RuleScope): Promise<void> {
+export async function checkScopeProfiles(scope: RuleScope): Promise<void> {
   if (scope === "all") return;
   const { listBrainProfiles } = await import("@/core/brain-profiles");
   const known = new Set((await listBrainProfiles()).map((p) => p.id));

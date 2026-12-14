@@ -37,6 +37,8 @@ const EXPECTED_EFFECT: Record<string, ToolEffect> = {
   skill_delete: "memory",
   skill_restore: "memory",
   brain_proposals_decide: "memory",
+  // Lot M3 (AUD-05): the usage audit's proposals (one B1 batch, or the Inbox).
+  audit_propose: "memory",
   memory_remember: "memory",
   vault_write: "memory",
   vault_append: "memory",
@@ -159,11 +161,11 @@ describe("AGT-01 — tool effects (contract)", () => {
     }
   });
 
-  it("AGT-01 / PRP-03 / MEM-02 / MEM-04 — the 54 destructive tools have the effect of the spec table", () => {
+  it("AGT-01 / PRP-03 / MEM-02 / MEM-04 — the 55 destructive tools have the effect of the spec table", () => {
     const actual = Object.fromEntries(
       tools.filter((t) => t.destructive).map((t) => [t.name, t.effect])
     );
-    expect(Object.keys(EXPECTED_EFFECT)).toHaveLength(54);
+    expect(Object.keys(EXPECTED_EFFECT)).toHaveLength(55);
     expect(actual).toEqual(EXPECTED_EFFECT);
   });
 

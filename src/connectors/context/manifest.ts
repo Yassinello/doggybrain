@@ -37,6 +37,7 @@ import {
   ruleRemoveSchema,
   ruleUpdateSchema,
 } from "./tools/rules";
+import { auditProposeSchema, handleAuditPropose } from "./tools/audit";
 import { SETUP_PHRASE } from "@/core/client-links";
 import { SAFETY_LINES } from "@/core/server-instructions";
 import { DEFAULT_LAYOUT, dailyNotePattern, type VaultLayout } from "@/core/vault-layout";
@@ -244,6 +245,23 @@ export const contextConnector: ConnectorManifest = {
         "(skill_save, memory_remember, my_context_update, rule_add, rule_remove, rule_update). Check the outcome with brain_proposals action=status.",
       schema: brainProposalsDecideSchema,
       handler: async (args) => handleBrainProposalsDecide(args),
+      destructive: true,
+      memoryWrite: true,
+      effect: "memory",
+      openWorld: false,
+    }),
+    // Lot M3 (docs/specs/mcp-first-cdc.md §6, AUD-04/05) — the usage audit's
+    // report and its proposals, in one B1 batch (or the Inbox).
+    defineTool({
+      name: "audit_propose",
+      title: "Send a usage audit",
+      description:
+        "For the usage-audit skill only (load it with skill_load first). action=previous returns the last audit's summary to compare with. action=script returns the reviewed read-only script and its SHA-256. " +
+        "action=submit saves the audit report (counts, reworded themes, proposals; never a quote, a link or a secret) in a vault folder other AI clients do not see, " +
+        "and sends the proposals the user chose (install) as ONE confirmation: skills and permanent rules together, each with its evidence (count, sessions). " +
+        "Nothing is installed until the user confirms, in this conversation or through the link the call returns; for a client whose profile asks first they become Inbox proposals.",
+      schema: auditProposeSchema,
+      handler: async (args) => handleAuditPropose(args),
       destructive: true,
       memoryWrite: true,
       effect: "memory",

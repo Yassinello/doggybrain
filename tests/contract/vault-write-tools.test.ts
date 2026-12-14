@@ -39,6 +39,11 @@ const NOT_VAULT_WRITES: Record<string, string> = {
   skill_restore: "restores a skill version (KV) once the owner confirmed, writes no note",
   brain_proposals_decide:
     "decides brain proposals once the owner confirmed (the proposal path writes), writes no note itself",
+  // Lot M3 (AUD-04): Doggybrain itself writes the report, server side, at a
+  // path the client does not choose (<systemDir>audits/YYYY-MM-DD.md, a
+  // system folder hidden from every client); its proposals go through M1.
+  audit_propose:
+    "Doggybrain writes the usage audit report itself (fixed system path, not the caller's scoped vault); its proposals are confirmed (M1)",
 };
 
 /** Packs whose destructive tools may write the vault. */

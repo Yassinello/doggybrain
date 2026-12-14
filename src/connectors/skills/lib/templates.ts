@@ -12,8 +12,9 @@
  */
 
 import { parseFrontmatter } from "@/core/frontmatter";
-import { listSkills, type Skill, type SkillVersionMetaInput } from "../store";
+import { getSkillFiles, listSkills, type Skill, type SkillVersionMetaInput } from "../store";
 import { MAX_TAGS, parseSkillMd, toKebabId } from "./bundle";
+import { sha256Hex } from "./template-files";
 import { applyImport, planImport } from "./importer";
 import { SKILL_TEMPLATE_SOURCES } from "./templates.generated";
 
@@ -31,6 +32,8 @@ const ORDER = [
   // COS-04 (personal brain lot E): unattended rituals of a chief of staff.
   "chief-of-staff-brief",
   "chief-of-staff-review",
+  // Lot M3 (AUD-01): on demand, not a ritual (see unattended-templates.ts).
+  "usage-audit",
 ];
 
 export interface SkillTemplate {
@@ -50,6 +53,14 @@ export interface SkillTemplate {
   body: string;
   /** Raw SKILL.md, fed to the importer. */
   skillMd: string;
+  /**
+   * Lot M3 (AUD-02, owner's decision 7): the files shipped with the template
+   * (path → content), e.g. the read-only script of `usage-audit`. Trusted
+   * because they ship with Doggybrain (reviewed, versioned in the
+   * repository); they come only from the generated module, never from a
+   * caller. An AI-written skill still cannot bundle a script (PRP-03).
+   */
+  files: Readonly<Record<string, string>>;
 }
 
 /** A string field of the SKILL.md `metadata` block (trimmed), else `fallback`. */
@@ -75,6 +86,7 @@ function loadTemplates(): SkillTemplate[] {
       tags,
       body: parsed.body,
       skillMd: src.skillMd,
+      files: src.files ?? {},
     };
   });
   const rank = (n: string) => {
@@ -117,6 +129,34 @@ function statusOf(t: SkillTemplate, existing: Skill[]): TemplateStatus {
   return same ? "installed" : "modified";
 }
 
+/**
+ * Lot M3 (security review): a template that ships files is installed only
+ * when the store holds exactly those paths with the same SHA-256 (a
+ * template without files keeps its historical check: the skill's own
+ * files are the owner's).
+ */
+async function sameFiles(t: SkillTemplate): Promise<boolean> {
+  const paths = Object.keys(t.files).sort();
+  if (paths.length === 0) return true;
+  const stored = await getSkillFiles(t.id);
+  const have = Object.keys(stored).sort();
+  return (
+    have.length === paths.length &&
+    have.every((p, i) => p === paths[i] && sha256Hex(stored[p]!) === sha256Hex(t.files[p]!))
+  );
+}
+
+async function statusWithFiles(t: SkillTemplate, existing: Skill[]): Promise<TemplateStatus> {
+  const status = statusOf(t, existing);
+  if (status !== "installed" || Object.keys(t.files).length === 0) return status;
+  try {
+    return (await sameFiles(t)) ? "installed" : "modified";
+  } catch {
+    // silent-swallow-ok: files that cannot be read are not the template's (reinstall offered).
+    return "modified";
+  }
+}
+
 export interface TemplateCatalogEntry {
   id: string; // Agent Skills name — the stable template identifier in the API
   name: string;
@@ -143,8 +183,9 @@ export async function templateCatalog(): Promise<TemplateCatalogEntry[]> {
     // silent-swallow-ok: the catalogue stays usable without KV; every template then reads "available"
     existing = [];
   }
-  return listSkillTemplates().map((t) => {
-    const status = statusOf(t, existing);
+  const statuses = await Promise.all(listSkillTemplates().map((t) => statusWithFiles(t, existing)));
+  return listSkillTemplates().map((t, i) => {
+    const status = statuses[i]!;
     return {
       id: t.name,
       name: t.name,
@@ -181,17 +222,21 @@ export async function installSkillTemplate(
   if (!t) return { ok: false, error: "Unknown template", status: 404 };
 
   const existing = await listSkills();
-  if (statusOf(t, existing) === "installed") {
+  if ((await statusWithFiles(t, existing)) === "installed") {
     return { ok: true, id: t.id, name: t.name, action: "unchanged" };
   }
 
   const plan = await planImport({ skillMd: t.skillMd });
   if (!plan.ok) return { ok: false, error: plan.error, status: 400 };
   const match = existing.find((s) => s.id === t.id);
+  // Lot M3: a template's shipped files replace the skill's files (only here:
+  // they come from the generated module, never from the caller).
+  const shipped = Object.keys(t.files).length > 0;
   const items = plan.items.map((it) => {
-    if (!match) return it;
+    const withFiles = shipped ? { ...it, files: { ...t.files }, keepFiles: false } : it;
+    if (!match) return withFiles;
     const extra = (match.tags ?? []).filter((tag) => !it.tags.includes(tag));
-    return { ...it, title: match.name, tags: [...it.tags, ...extra].slice(0, MAX_TAGS) };
+    return { ...withFiles, title: match.name, tags: [...it.tags, ...extra].slice(0, MAX_TAGS) };
   });
 
   const [result] = await applyImport(items, meta);

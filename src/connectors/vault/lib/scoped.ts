@@ -649,12 +649,50 @@ export function scopedVaultBackend(
   }
 
   /** RUL-09: the other profiles' hidden work folders, read once per wrapper. */
-  let hiddenP: Promise<readonly string[]> | null = null;
-  const hiddenFolders = (): Promise<readonly string[]> =>
-    (hiddenP ??= (
+  let profileHiddenP: Promise<readonly string[]> | null = null;
+  const profileHiddenFolders = (): Promise<readonly string[]> =>
+    (profileHiddenP ??= (
       deps.hiddenFolders ??
       (async () => (await import("@/core/vault-hidden")).hiddenFoldersFor(s.profileId))
     )());
+  /**
+   * RUL-09, and lot M3 (AUD-04): the audit report folders of the layouts
+   * are hidden the same way, from every AI client (the owner's dashboard
+   * is unscoped and sees them).
+   */
+  let hiddenP: Promise<readonly string[]> | null = null;
+  const hiddenFolders = (): Promise<readonly string[]> =>
+    (hiddenP ??= (async () => {
+      const profiles = await profileHiddenFolders();
+      if (deps.hiddenFolders) return profiles;
+      const { auditsFoldersOf } = await import("@/core/vault-hidden");
+      const audits = auditsFoldersOf(zoneLayoutsOf(await layoutState()));
+      return [...profiles, ...audits.filter((f) => !profiles.includes(f))];
+    })());
+
+  /**
+   * Lot M3 security review (decision 8): the audit reports folder takes no
+   * write, move or deletion from any AI client, and is read by its path
+   * with full access only.
+   */
+  let auditsP: Promise<string[]> | null = null;
+  const auditsFolders = (): Promise<string[]> =>
+    (auditsP ??= (async () => {
+      const { auditsFoldersOf } = await import("@/core/vault-hidden");
+      return auditsFoldersOf(zoneLayoutsOf(await layoutState()));
+    })());
+  async function refuseAudits(path: string, op: "read" | "write"): Promise<void> {
+    if (op === "read" && s.access === "full") return;
+    let p: string;
+    try {
+      p = normalizeZonePath(path);
+    } catch {
+      // silent-swallow-ok: compared as given (the storage refuses a bad path).
+      p = path.replace(/^(\.\/|\/)+/, "");
+    }
+    if (!isInZone(p, await auditsFolders())) return;
+    throw new VaultZoneError(auditsRefusalText(p, op));
+  }
 
   /** RUL-09: a path under another profile's hidden work folder (not one of the caller's own). */
   async function isHiddenFromCaller(path: string): Promise<boolean> {
@@ -786,6 +824,7 @@ export function scopedVaultBackend(
   }
 
   async function writePath(path: string): Promise<string> {
+    await refuseAudits(path, "write");
     await refuseReserved(path);
     await refuseWhileMoving(path);
     if (!zonedWrites) return path;
@@ -918,6 +957,7 @@ export function scopedVaultBackend(
 
     async read(path) {
       const p = readPath(path);
+      await refuseAudits(p, "read");
       const file = await inner.read(p);
       // RUL-09: another profile's hidden note, read by its path, is agent content.
       if (await isHiddenFromCaller(file.path || p)) markAgentContent();
@@ -1123,8 +1163,9 @@ export function scopedVaultBackend(
 
     async stats(folder) {
       // Without read folders the aggregate is the legacy one (RUL-09: without
-      // the hidden folders when there are some).
-      if (!zonedReads && (await hiddenFolders()).length === 0) return inner.stats(folder);
+      // the hidden folders when there are some). Lot M3: the audit reports
+      // folder alone keeps the legacy aggregate (a count, like rule 8's).
+      if (!zonedReads && (await profileHiddenFolders()).length === 0) return inner.stats(folder);
       return computeStats(await wrapped.tree(folder));
     },
 
@@ -1192,6 +1233,35 @@ export function scopedVaultBackend(
   return wrapped;
 }
 
+function auditsRefusalText(p: string, op: "read" | "write"): string {
+  return op === "write"
+    ? `"${p}" is in the usage audit reports folder: an AI client cannot write, move or delete there. The owner manages the reports in the Doggybrain dashboard.`
+    : `"${p}" is a usage audit report: only a client with full access reads it by its path. Use audit_propose {action: "previous"} for the last audit's summary.`;
+}
+
+/**
+ * Lot M3 security review: why the current MCP caller may not read or write
+ * `path` in the audit reports folder (null: it may, or no MCP caller).
+ * For the reads and writes that do not go through the scoped storage.
+ */
+export async function callerAuditsRefusal(
+  path: string,
+  op: "read" | "write"
+): Promise<string | null> {
+  const scope = vaultScopeOf(getCallerMeta());
+  if (!scope || (op === "read" && scope.access === "full")) return null;
+  let p: string;
+  try {
+    p = normalizeZonePath(path);
+  } catch {
+    // silent-swallow-ok: compared as given.
+    p = path;
+  }
+  const { auditsFoldersOf } = await import("@/core/vault-hidden");
+  if (!isInZone(p, auditsFoldersOf(zoneLayoutsOf(await getVaultLayoutState())))) return null;
+  return auditsRefusalText(p, op);
+}
+
 /**
  * Whether the current MCP caller may read `path` by its path (its read
  * folders; everything without them). Used where a note is read from
@@ -1223,10 +1293,13 @@ export async function callerAgentContentPath(path: string): Promise<boolean> {
     // silent-swallow-ok: compared as given.
     p = path;
   }
-  if (isAgentsPath(p, zoneLayoutsOf(await getVaultLayoutState()))) return true;
+  const layouts = zoneLayoutsOf(await getVaultLayoutState());
+  if (isAgentsPath(p, layouts)) return true;
   const scope = vaultScopeOf(getCallerMeta());
   if (!scope) return false;
-  const { hiddenFoldersFor } = await import("@/core/vault-hidden");
+  const { auditsFoldersOf, hiddenFoldersFor } = await import("@/core/vault-hidden");
+  // Lot M3 (AUD-04): an audit report read by an AI client is agent content too.
+  if (isInZone(p, auditsFoldersOf(layouts))) return true;
   return isInZone(p, await hiddenFoldersFor(scope.profileId));
 }
 

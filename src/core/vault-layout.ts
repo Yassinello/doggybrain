@@ -347,6 +347,16 @@ export function dailyNotePattern(layout: Pick<VaultLayout, "dailyDir">): string 
 }
 
 /**
+ * Lot M3 (AUD-04) — the folder of the usage audit reports:
+ * `<systemDir>audits/`, and `System/audits/` for an instance without a
+ * system folder (next to its profile note). Not a layout field: it follows
+ * `systemDir`. Hidden from every AI client (src/core/vault-hidden.ts).
+ */
+export function auditsDirOf(layout: Pick<VaultLayout, "systemDir">): string {
+  return layout.systemDir === "" ? "System/audits/" : `${layout.systemDir}audits/`;
+}
+
+/**
  * LAY-04 — the variables every skill can use (`{{vault_daily_dir}}`…),
  * injected after the arguments so an argument can never replace them.
  */

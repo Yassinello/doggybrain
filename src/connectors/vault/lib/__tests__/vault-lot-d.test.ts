@@ -762,6 +762,114 @@ describe("RUL-09 — hide its work folder from other clients (KV)", () => {
   });
 });
 
+// ── Lot M3 (AUD-04): the usage audit reports are hidden from every client ──
+
+describe("AUD-04 — the audits folder is hidden from MCP clients (KV)", () => {
+  beforeEach(async () => {
+    vaultKv = h.kv;
+    use("kv");
+    await seed("System/audits/2026-12-14.md", "usage audit about lighthouse");
+    await seed("System/settings.md", "settings about lighthouse");
+    await seed("Projects/a.md", "project about lighthouse");
+  });
+
+  const paths = (r: ToolResult) => JSON.stringify(out(r));
+
+  for (const [who, meta] of [
+    ["a full client", A],
+    ["an Asks first client", COS],
+  ] as const) {
+    it(`absent from ${who}'s search, recent notes, listings and resources`, async () => {
+      for (let i = 0; i < 2; i++) {
+        // legacy search first, then the index
+        const search = (await as(meta, () =>
+          handleVaultSearch({ query: "lighthouse" })
+        )) as ToolResult;
+        expect(paths(search)).not.toContain("audits");
+        expect(paths(search)).toContain("Projects/a.md");
+      }
+      const recent = (await as(meta, () => handleVaultRecent({ n: 10 }))) as ToolResult;
+      expect(paths(recent)).not.toContain("audits");
+      const list = (await as(meta, () => handleVaultList({ folder: "System" }))) as ToolResult;
+      expect(paths(list)).toContain("settings.md");
+      expect(paths(list)).not.toContain("audits");
+      const inside = (await as(meta, () =>
+        handleVaultList({ folder: "System/audits" })
+      )) as ToolResult;
+      expect(paths(inside)).not.toContain("2026-12-14");
+      const legacy = await as(meta, () =>
+        getCallerVaultBackend().search("lighthouse", { limit: 10, page: 1 })
+      );
+      expect(legacy.results.map((r) => r.path)).not.toContain("System/audits/2026-12-14.md");
+      const links = await as(meta, () => getCallerVaultBackend().linkCandidates!("Projects/a.md"));
+      expect(links).not.toContain("System/audits/2026-12-14.md");
+      const resources = await as(meta, () => vaultResources.list());
+      expect(JSON.stringify(resources)).not.toContain("audits/");
+    });
+  }
+
+  it("readable by explicit path, framed as agent content; the owner's storage sees it", async () => {
+    const marks: ContentMarks = { agent: false };
+    const r = (await runWithContentMarks(marks, () =>
+      as(A, () => handleVaultRead({ path: "System/audits/2026-12-14.md" }))
+    )) as ToolResult;
+    expect(r.content[0]!.text).toContain("usage audit");
+    expect(marks.agent).toBe(true);
+    // An ordinary note next to it is not framed.
+    const plain: ContentMarks = { agent: false };
+    await runWithContentMarks(plain, () =>
+      as(A, () => handleVaultRead({ path: "System/settings.md" }))
+    );
+    expect(plain.agent).toBe(false);
+    expect(await content("System/audits/2026-12-14.md")).toContain("usage audit");
+  });
+
+  // Security review of lot M3 (finding 5).
+  const REPORT = "System/audits/2026-12-14.md";
+  for (const [who, meta] of [
+    ["a full client", A],
+    ["an Asks first client", COS],
+  ] as const) {
+    it(`${who} cannot write, move or delete in the audits folder`, async () => {
+      const writable = { ...meta, vaultWrite: [""] } as unknown as CallerMeta;
+      for (const m of [meta, writable]) {
+        for (const run of [
+          () => as(m, () => handleVaultWrite({ path: REPORT, content: "x", overwrite: true })),
+          () => as(m, () => handleVaultWrite({ path: "System/audits/new.md", content: "x" })),
+          () => as(m, () => handleVaultAppend({ path: REPORT, content: "x" })),
+          () => as(m, () => handleVaultDelete({ path: REPORT })),
+          () => as(m, () => handleVaultMove({ from: REPORT, to: "Projects/r.md" })),
+          () => as(m, () => handleVaultMove({ from: "Projects/a.md", to: "System/audits/a.md" })),
+          () => batch(m, [{ op: "write", path: "System/audits/b.md", content: "x" }]),
+        ]) {
+          expect(await refusal(run())).toMatch(/usage audit report|reserved|outside|write folder/);
+        }
+      }
+      expect(await content(REPORT)).toBe("usage audit about lighthouse");
+      expect(await content("Projects/a.md")).toBe("project about lighthouse");
+      expect(await content("System/audits/new.md")).toBeNull();
+    });
+  }
+
+  it("the refusal names the audits folder for a client that may write elsewhere", async () => {
+    const msg = await refusal(
+      as(A, () => handleVaultWrite({ path: REPORT, content: "x", overwrite: true }))
+    );
+    expect(msg).toMatch(
+      /usage audit reports folder: an AI client cannot write, move or delete there/
+    );
+  });
+
+  it("read by explicit path: full access only", async () => {
+    const r = await refusal(as(COS, () => handleVaultRead({ path: REPORT })));
+    expect(r).toMatch(/only a client with full access reads it/);
+    const prev = await refusal(as(COS, () => handleVaultRead({ path: REPORT, previous: true })));
+    expect(prev).toMatch(/only a client with full access reads it/);
+    const ok = (await as(A, () => handleVaultRead({ path: REPORT }))) as ToolResult;
+    expect(ok.content[0]!.text).toContain("usage audit");
+  });
+});
+
 // ── Unit: what counts as an append ─────────────────────────────────────
 
 describe("isAppendOf", () => {

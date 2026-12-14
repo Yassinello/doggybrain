@@ -27,6 +27,7 @@ describe("context manifest", () => {
       rule_update: true,
       brain_proposals: false,
       brain_proposals_decide: true,
+      audit_propose: true,
       kebab_setup: false,
       skill_templates_list: false,
       skill_template_install: true,

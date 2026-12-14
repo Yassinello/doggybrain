@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { checkAdminAuth } from "@/core/auth";
 import { isClaimer } from "@/core/first-run";
 import { installSkillTemplate, templateCatalog } from "@/connectors/skills/lib/templates";
-import { isUnattendedTemplate } from "@/connectors/skills/lib/unattended-templates";
+import { isOfferedAsRitual } from "@/connectors/skills/lib/unattended-templates";
 import { composeRequestPipeline, rehydrateStep, type PipelineContext } from "@/core/pipeline";
 
 /**
@@ -42,8 +42,9 @@ async function checkWelcomeAuth(request: Request): Promise<Response | null> {
 async function getHandler(ctx: PipelineContext) {
   const authError = await checkWelcomeAuth(ctx.request);
   if (authError) return authError;
-  // COS-04: the chief-of-staff rituals are for an Asks first client, not a first run.
-  const skills = (await templateCatalog()).filter((t) => !isUnattendedTemplate(t.id));
+  // COS-04: the chief-of-staff rituals are for an Asks first client, not a
+  // first run; lot M3: the usage audit is on demand, not a starter skill.
+  const skills = (await templateCatalog()).filter((t) => isOfferedAsRitual(t.id));
   return NextResponse.json({ skills });
 }
 

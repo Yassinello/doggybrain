@@ -257,7 +257,24 @@ export async function checkSkillProposal(args: {
 
   let files: Record<string, string> | null = null;
   if (args.files !== undefined) {
-    for (const path of Object.keys(args.files)) {
+    const { normalizeFilePath } = await import("@/connectors/skills/lib/bundle");
+    for (const raw of Object.keys(args.files)) {
+      // Lot M3 security review: the extension is checked on the path as it
+      // will be stored, and a path that normalisation would change (spaces
+      // around it, a compatibility character, a segment ending in a dot or
+      // a space) is refused: what is checked is what is stored.
+      const path = normalizeFilePath(raw);
+      if (
+        path === null ||
+        path !== raw ||
+        raw.normalize("NFKC") !== raw ||
+        raw.split("/").some((seg) => /[. ]$/.test(seg))
+      ) {
+        return bad(
+          "invalid_files",
+          `File path ${JSON.stringify(raw)} is not a plain relative path (letters, digits, dot, dash, underscore; no leading or trailing space or dot).`
+        );
+      }
       const ext = extensionOf(path);
       if ((EXECUTABLE_EXTENSIONS as readonly string[]).includes(ext)) {
         return bad(
@@ -269,6 +286,10 @@ export async function checkSkillProposal(args: {
     const v = validateFiles(args.files);
     if (!v.ok) return bad("invalid_files", v.error);
     files = v.files;
+    // Decision 7: a template's shipped files are set by skill_template_install only.
+    const { templateFilesRefusal } = await import("@/connectors/skills/lib/template-files");
+    const shipped = templateFilesRefusal(name, files);
+    if (shipped) return bad("template_files", shipped);
   }
   return {
     ok: true,

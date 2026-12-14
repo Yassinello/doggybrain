@@ -120,8 +120,9 @@ async function searchIndex(params: SearchParams, limit: number, page: number) {
   const scope = vaultScopeOf(getCallerMeta());
   // RUL-09: other profiles' hidden work folders leave the index results too
   // (keywords and meaning: `readZones` is applied to both engines).
+  // Lot M3 (AUD-04): the audit reports folder leaves them as well.
   const hidden = scope
-    ? await (await import("@/core/vault-hidden")).hiddenFoldersFor(scope.profileId)
+    ? await (await import("@/core/vault-hidden")).callerHiddenFolders(scope.profileId, layouts)
     : [];
   const filter = vaultReadFilter(scope, layouts, hidden);
   let folder: { arg: string | undefined; ok: boolean };

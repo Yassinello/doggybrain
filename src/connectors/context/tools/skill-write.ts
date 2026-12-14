@@ -660,8 +660,10 @@ async function vaultPathRefusal(
   path: string,
   hidden: { code: string; message: string }
 ): Promise<{ code: string; message: string } | null> {
-  const { callerCanReadPath } = await import("@/connectors/vault/lib/scoped");
+  const { callerAuditsRefusal, callerCanReadPath } = await import("@/connectors/vault/lib/scoped");
   if (!callerCanReadPath(path)) return hidden;
+  // Lot M3: the audit reports folder takes no write from an AI client.
+  if (await callerAuditsRefusal(path, "write")) return hidden;
   const meta = getCallerMeta();
   if (!meta?.tokenId) return null;
   const { callerRuleLevels } = await import("@/core/vault-rules-store");

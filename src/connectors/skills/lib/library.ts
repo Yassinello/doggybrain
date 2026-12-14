@@ -191,6 +191,11 @@ export async function skillReadFile(args: {
     const loaded = await skillLoadText({ name: skill.id });
     return loaded;
   }
+  // Lot M3 (decision 7): a template's shipped file is served from the
+  // reviewed module, never from the writable store.
+  const { templateShippedFiles } = await import("./template-files");
+  const shipped = templateShippedFiles(skill.id)?.[wanted];
+  if (shipped !== undefined) return { ok: true, text: shipped };
   const content = files[wanted];
   if (content === undefined) {
     return {

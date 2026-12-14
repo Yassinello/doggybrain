@@ -289,6 +289,31 @@
     }
   },
   {
+    "name": "audit_propose",
+    "pack": "context",
+    "schemaKeys": [
+      "action",
+      "client",
+      "install",
+      "method",
+      "period",
+      "proposals",
+      "repeated",
+      "secrets",
+      "source",
+      "tools_should",
+      "volume"
+    ],
+    "destructive": true,
+    "effect": "memory",
+    "annotations": {
+      "title": "Send a usage audit",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "brain_proposals",
     "pack": "context",
     "schemaKeys": [
